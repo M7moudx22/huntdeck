@@ -81,8 +81,9 @@ version.
   counts each job state, shows how long a run took, and queues a finished
   run's program again in one click (refusing while one is already active).
   A run's probe table narrows by status class and to the hosts it captured,
-  links each row to the live host, and its response dialog copies,
-  downloads or opens the response; the Results page narrows its hosts by
+  links each row to the live host, has a **View all list** button that shows
+  every host on one page, and its response dialog copies, downloads or opens
+  the response; the Results page narrows its hosts by
   class too, sorts either list by any header, and links each host to the
   live site.
 - Duplicates show the report they duplicate, where the platform says:

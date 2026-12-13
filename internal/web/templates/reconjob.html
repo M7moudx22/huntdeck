@@ -67,16 +67,21 @@
     {{if .ProbeRegex}}<input type="hidden" name="regex" value="1">{{end}}
     <input type="hidden" name="sort" value="{{.SortKey}}">
     <input type="hidden" name="dir" value="{{.SortDir}}">
+    {{if .ProbeAll}}<input type="hidden" name="all" value="1">{{end}}
     <label class="search sm"><svg class="i"><use href="#i-search"/></svg>
       <input type="search" name="hq" value="{{.ProbeQuery}}" placeholder="Filter hosts, titles, IPs, technologies" aria-label="Filter probed hosts" autocomplete="off" spellcheck="false"></label>
     <button type="submit" class="button secondary small">Filter</button>
     {{if .ProbeQuery}}<a class="link small" href="{{.WithoutHostQuery}}">Clear</a>{{end}}
+    <span class="grow"></span>
+    {{if .ProbeAll}}<a class="button secondary small" href="{{.ProbeFilterURL "all" ""}}" title="Go back to 100 hosts per page"><svg class="i"><use href="#i-grid"/></svg>Show 100 per page</a>
+    {{else}}<a class="button secondary small" href="{{.ProbeFilterURL "all" "1"}}" title="Show every host this run probed on one page"><svg class="i"><use href="#i-list"/></svg>View all list</a>{{end}}
   </form>
   {{if .ProbeSearchable}}
   <form class="recon-search" method="get" action="/recon/{{.Job.ID}}" role="search">
     {{with .ProbeQuery}}<input type="hidden" name="hq" value="{{.}}">{{end}}
     <input type="hidden" name="sort" value="{{.SortKey}}">
     <input type="hidden" name="dir" value="{{.SortDir}}">
+    {{if .ProbeAll}}<input type="hidden" name="all" value="1">{{end}}
     <label class="search sm"><svg class="i"><use href="#i-search"/></svg>
       <input type="search" name="rq" value="{{.RespQuery}}" placeholder="Search stored responses (words or regex)" aria-label="Search inside stored responses" autocomplete="off" spellcheck="false"></label>
     <label class="check"><input type="checkbox" name="regex" value="1"{{if .ProbeRegex}} checked{{end}}> Regex</label>
@@ -96,7 +101,7 @@
   </div>
   {{end}}
   {{if .ProbeLines}}
-  <div class="table-wrap" data-recon-collapse>
+  <div class="table-wrap"{{if not .ProbeAll}} data-recon-collapse{{end}}>
   <table class="fixed recon-probes">
     <thead><tr>
       <th aria-sort="{{.SortAria "host"}}"><a href="{{.SortURL "host"}}">Host{{.SortMark "host"}}</a></th>
@@ -122,7 +127,8 @@
     </tr>{{end}}</tbody>
   </table>
   </div>
-  {{template "pager" .ProbePager}}
+  {{if .ProbeAll}}<p class="muted small recon-note">Showing all {{num .ProbeTotal}} hosts. <a class="link" href="{{.ProbeFilterURL "all" ""}}">Show 100 per page</a></p>
+  {{else}}{{template "pager" .ProbePager}}{{end}}
   {{else if .ProbePager.Beyond}}{{template "past-end" .ProbePager}}
   {{else if .RespError}}{{else if .RespQuery}}<div class="empty-state small">No stored response matches “{{.RespQuery}}”.</div>
   {{else if .ProbeQuery}}<div class="empty-state small">No probed host matches.</div>

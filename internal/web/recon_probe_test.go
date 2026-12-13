@@ -433,3 +433,73 @@ func TestReconProbeClassAndCaptureFilters(t *testing.T) {
 		t.Error("a filter with no matches still shows hosts")
 	}
 }
+
+// View all list puts every host of a run on one page instead of 100 per
+// page, and goes back to paging on request.
+func TestReconProbeViewAllList(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	program := filepath.Join(root, "fake", "acme")
+	for _, dir := range []string{
+		filepath.Join(program, "output", "screenshot", "h0.acme.example"),
+		filepath.Join(program, "output", "response", "h0.acme.example"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(program, "output", "screenshot", "h0.acme.example", "one.png"),
+		[]byte("\x89PNG\r\n\x1a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(program, "output", "response", "h0.acme.example", "one.txt"),
+		[]byte("HTTP/1.1 200 OK\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The worker's indexes, which the all-hosts view reads once instead of
+	// statting a file per row.
+	if err := os.WriteFile(filepath.Join(program, "output", "screenshot", "index_screenshot.txt"),
+		[]byte("h0.acme.example/one.png https://h0.acme.example\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(program, "output", "response", "index.txt"),
+		[]byte("h0.acme.example/one.txt https://h0.acme.example\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := newTestEnv(t, func(d *Deps) { d.ReconFiles = root })
+	doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs", apiReconCreateJSON{Program: "fake/acme"})
+	res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	var claim apiReconClaimJSON
+	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+		t.Fatalf("claim = %s", body)
+	}
+	id := itoa(claim.Job.ID)
+	probes := make([]apiReconProbe, 0, 105)
+	for i := range 105 {
+		probes = append(probes, apiReconProbe{URL: "https://h" + itoa(int64(i)) + ".acme.example", Status: "200"})
+	}
+	if res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/"+id+"/complete",
+		apiReconCompleteJSON{Worker: "wsl", ProbeResults: probes}); res.StatusCode != http.StatusOK {
+		t.Fatalf("complete = %d: %s", res.StatusCode, body)
+	}
+
+	_, body = e.do(e.client(), http.MethodGet, "/recon/"+id, nil, nil)
+	if n := strings.Count(body, `class="mono probe-host"`); n != 100 {
+		t.Errorf("the paged list shows %d hosts, want 100", n)
+	}
+	if !strings.Contains(body, `href="/recon/`+id+`?all=1"`) {
+		t.Error("the paged list has no View all list button")
+	}
+	_, body = e.do(e.client(), http.MethodGet, "/recon/"+id+"?all=1", nil, nil)
+	if n := strings.Count(body, `class="mono probe-host"`); n != 105 {
+		t.Errorf("the all list shows %d hosts, want 105", n)
+	}
+	for _, want := range []string{"Showing all 105 hosts", "Show 100 per page", "/probe/0/shot", "/probe/0/response"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the all list lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "data-recon-collapse") {
+		t.Error("the all list still hides rows behind Show all")
+	}
+}

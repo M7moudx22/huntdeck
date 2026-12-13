@@ -187,9 +187,10 @@ from what it copied, so the page finds each host's response.
   with Previous/Next, one column per field: Host, Port, Status, Title, Tech,
   Length, Server, CNAME and IP. Only the status is coloured, so a 403 reads
   orange and a 200 green at a glance; the rest of the row stays plain. It has
-  its own filter (host, title, technology, IP, …) and a `.txt` download of
-  httpx's own lines, and the run's row on the Recon page counts the hosts
-  answered. Up to 20,000 hosts are kept, each line cut to 4,000 characters;
+  its own filter (host, title, technology, IP, …), a **View all list** button
+  that puts every host on one page (with **Show 100 per page** to go back),
+  and a `.txt` download of httpx's own lines; the run's row on the Recon page
+  counts the hosts answered. Up to 20,000 hosts are kept, each line cut to 4,000 characters;
   the file on disk keeps the full output.
 - **Sorting:** click a column's header to sort by it, and again to reverse
   the order (Status is the default). Blanks stay at the bottom either way,

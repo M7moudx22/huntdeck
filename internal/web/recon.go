@@ -168,6 +168,7 @@ func (s *server) reconJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	const probePerPage = 100
+	probeAll := r.URL.Query().Get("all") != ""
 	hq := strings.TrimSpace(r.URL.Query().Get("hq"))
 	rq := probeCut(r.URL.Query().Get("rq"), 200)
 	useRegex := r.URL.Query().Get("regex") != ""
@@ -223,7 +224,7 @@ func (s *server) reconJob(w http.ResponseWriter, r *http.Request) {
 			capturedCount++
 		}
 	}
-	probeAll := len(probes)
+	probeAllTotal := len(probes)
 	classChips := make([]probeClassChip, 0, 6)
 	for _, k := range []string{"2", "3", "4", "5", "1", "none"} {
 		if classCounts[k] == 0 {
@@ -243,8 +244,17 @@ func (s *server) reconJob(w http.ResponseWriter, r *http.Request) {
 	}
 	sortProbes(probes, sortKey, sortDir)
 	probeTotal := len(probes)
-	offset := min((pageParam(r, "hpage")-1)*probePerPage, len(probes))
-	probes = probes[offset:min(offset+probePerPage, len(probes))]
+	if !probeAll {
+		offset := min((pageParam(r, "hpage")-1)*probePerPage, len(probes))
+		probes = probes[offset:min(offset+probePerPage, len(probes))]
+	}
+	// The all-hosts view reads each index once rather than statting every
+	// row, so a run whose rows predate recorded paths still links its files.
+	var shotIndex, respIndex map[string]bool
+	if probeAll && s.ReconFiles != "" {
+		shotIndex = s.probeIndexedURLs(job, "screenshot", "index_screenshot.txt")
+		respIndex = s.probeIndexedURLs(job, "response", "index.txt")
+	}
 	probeLines := make([]reconProbeView, 0, len(probes))
 	for _, p := range probes {
 		v := reconProbeView{Seq: p.Seq, URL: p.URL, Status: p.Status, Class: probeStatusClass(p.Status),
@@ -252,11 +262,25 @@ func (s *server) reconJob(w http.ResponseWriter, r *http.Request) {
 			Title: p.Title, Length: p.Length, Server: p.Server, CNAME: p.CNAME, IP: p.IP,
 			Tech: p.Tech, Location: p.Location}
 		if s.ReconFiles != "" {
-			if _, ok := s.probeShotPath(job, p); ok {
-				v.ShotURL = "/recon/" + r.PathValue("id") + "/probe/" + strconv.Itoa(p.Seq) + "/shot"
-			}
-			if _, ok := s.probeResponsePath(job, p); ok {
-				v.RespURL = "/recon/" + r.PathValue("id") + "/probe/" + strconv.Itoa(p.Seq) + "/response"
+			// The all-hosts view trusts what the worker recorded rather than
+			// statting every file: one request for thousands of rows would
+			// crawl on a slow disk, and a bad path falls back when clicked.
+			shot := p.Screenshot != "" || shotIndex[p.URL]
+			response := p.Response != "" || respIndex[p.URL]
+			if probeAll {
+				if shot {
+					v.ShotURL = "/recon/" + r.PathValue("id") + "/probe/" + strconv.Itoa(p.Seq) + "/shot"
+				}
+				if response {
+					v.RespURL = "/recon/" + r.PathValue("id") + "/probe/" + strconv.Itoa(p.Seq) + "/response"
+				}
+			} else {
+				if _, ok := s.probeShotPath(job, p); ok {
+					v.ShotURL = "/recon/" + r.PathValue("id") + "/probe/" + strconv.Itoa(p.Seq) + "/shot"
+				}
+				if _, ok := s.probeResponsePath(job, p); ok {
+					v.RespURL = "/recon/" + r.PathValue("id") + "/probe/" + strconv.Itoa(p.Seq) + "/response"
+				}
 			}
 		}
 		probeLines = append(probeLines, v)
@@ -271,10 +295,11 @@ func (s *server) reconJob(w http.ResponseWriter, r *http.Request) {
 		ProbeLines: probeLines, ProbeTotal: probeTotal, ProbePager: newPagerParam(r, "hpage", probePerPage, probeTotal),
 		ProbeQuery: hq, RespQuery: rq, ProbeRegex: useRegex, RespError: respErr, RespTruncated: truncated,
 		ProbeClass: probeClass, ClassChips: classChips, CapturedOnly: capturedOnly, CapturedCount: capturedCount,
-		ProbeTotalAll:   probeAll,
+		ProbeAll: probeAll, ProbeTotalAll: probeAllTotal,
 		ProbeSearchable: job.ProbeCount > 0 && s.ReconFiles != "",
-		SortKey:         sortKey, SortDir: sortDir, ProbeDownloadURL: "/recon/" + r.PathValue("id") + "/probe.txt",
-		ProgramFound: findings, DownloadURL: "/recon/" + r.PathValue("id") + "/results.txt",
+		SortKey:         sortKey, SortDir: sortDir,
+		ProbeDownloadURL: "/recon/" + r.PathValue("id") + "/probe.txt?download=1",
+		ProgramFound:     findings, DownloadURL: "/recon/" + r.PathValue("id") + "/results.txt",
 		probePath: "/recon/" + r.PathValue("id"), probeQuery: r.URL.Query(),
 	}})
 }

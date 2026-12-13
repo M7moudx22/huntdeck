@@ -172,9 +172,22 @@ func TestReconProgramFlow(t *testing.T) {
 			t.Errorf("job page's probe lacks %q", want)
 		}
 	}
-	_, body = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID)+"/probe.txt", nil, nil)
+	// The probe tab's View all list shows every host in the table; its
+	// Download button asks for the same list as a file.
+	if !strings.Contains(body, `href="/recon/`+itoa(job.ID)+`?all=1"`) ||
+		!strings.Contains(body, "View all list") {
+		t.Error("the probe tab has no View all list button")
+	}
+	res, body = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID)+"/probe.txt", nil, nil)
 	if body != "https://www.acme.example [200] [Example] [nginx] [192.0.2.10]\n" {
 		t.Errorf("probe export = %q", body)
+	}
+	if got := res.Header.Get("Content-Disposition"); got != "" {
+		t.Errorf("the viewable list is an attachment: %q", got)
+	}
+	res, _ = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID)+"/probe.txt?download=1", nil, nil)
+	if got := res.Header.Get("Content-Disposition"); !strings.HasPrefix(got, "attachment;") {
+		t.Errorf("download's Content-Disposition = %q", got)
 	}
 	// Both lists preview five rows: the jobs table and the program picker.
 	_, body = e.do(c, http.MethodGet, "/recon", nil, nil)

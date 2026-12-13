@@ -44,6 +44,7 @@ type reconJobData struct {
 	SortKey          string
 	SortDir          string
 	ProbeDownloadURL string
+	ProbeAll         bool // show every host at once instead of 100 per page
 	ProgramFound     int
 	DownloadURL      string
 	ProgramScoped    bool
@@ -349,7 +350,9 @@ func probeInt(s string) (int, bool) {
 	return n, err == nil
 }
 
-// reconProbeDownload streams one run's httpx output as plain text.
+// reconProbeDownload streams one run's httpx output as plain text: shown in
+// the browser by default, as a whole-run list, and as a file with download=1,
+// which the Download button asks for.
 func (s *server) reconProbeDownload(w http.ResponseWriter, r *http.Request) {
 	if s.ReadOnly {
 		http.NotFound(w, r)
@@ -370,7 +373,9 @@ func (s *server) reconProbeDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+reconFileName(job)+`_httpx.txt"`)
+	if r.URL.Query().Get("download") != "" {
+		w.Header().Set("Content-Disposition", `attachment; filename="`+reconFileName(job)+`_httpx.txt"`)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	_ = s.Store.EachReconProbeLine(r.Context(), id, func(v string) error {
 		_, err := io.WriteString(w, v+"\n")
@@ -665,6 +670,28 @@ func (s *server) probeShotPath(job *store.ReconJob, p store.ReconProbe) (string,
 		return "", false
 	}
 	return s.probeHostFile(job, host, "screenshot", ".png")
+}
+
+// probeIndexedURLs reads one of a run's file indexes: every URL httpx saved a
+// screenshot or stored response for. The all-hosts view asks this once
+// instead of statting thousands of paths; a stale entry still falls back when
+// its link is opened.
+func (s *server) probeIndexedURLs(job *store.ReconJob, kind, name string) map[string]bool {
+	out := map[string]bool{}
+	real, ok := s.reconProbePath(job, filepath.Join("output", kind, name))
+	if !ok {
+		return out
+	}
+	data, err := os.ReadFile(real)
+	if err != nil {
+		return out
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if fields := strings.Fields(line); len(fields) >= 2 {
+			out[fields[1]] = true
+		}
+	}
+	return out
 }
 
 // probeResponsePath returns the stored response to show for a probe: the file
