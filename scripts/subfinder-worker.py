@@ -539,7 +539,10 @@ def read_probe_results(out_path, program_dir=None, json_path=None):
     program_dir = Path(program_dir) if program_dir else out_path.parent
     shots = read_httpx_index(program_dir / "output/screenshot/index_screenshot.txt",
                              "output/screenshot", program_dir)
-    responses = read_httpx_index(program_dir / "output/response/index.txt", "", program_dir)
+    # The worker rewrites this index with paths relative to output/response,
+    # while httpx's own index holds absolute ones; the prefix serves the
+    # first and both forms are safe for the second.
+    responses = read_httpx_index(program_dir / "output/response/index.txt", "output/response", program_dir)
     out, seen = [], set()
     json_path = Path(json_path) if json_path else Path(str(out_path) + ".json")
     try:
