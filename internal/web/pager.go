@@ -11,17 +11,26 @@ type pager struct {
 	Page, PerPage, Total int
 	query                url.Values
 	path                 string
+	param                string // the query parameter that names the page
 }
 
 func newPager(r *http.Request, perPage, total int) pager {
-	return pager{Page: pageFrom(r), PerPage: perPage, Total: total, query: r.URL.Query(), path: r.URL.Path}
+	return newPagerParam(r, "page", perPage, total)
+}
+
+// newPagerParam is newPager for a page with two lists, whose pages need a
+// parameter each ("page" for one, "pp" for the other).
+func newPagerParam(r *http.Request, param string, perPage, total int) pager {
+	return pager{Page: pageParam(r, param), PerPage: perPage, Total: total, query: r.URL.Query(), path: r.URL.Path, param: param}
 }
 
 // maxPage keeps page × per page far from overflowing an offset.
 const maxPage = 1 << 20
 
-func pageFrom(r *http.Request) int {
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+func pageFrom(r *http.Request) int { return pageParam(r, "page") }
+
+func pageParam(r *http.Request, param string) int {
+	page, _ := strconv.Atoi(r.URL.Query().Get(param))
 	return min(max(1, page), maxPage)
 }
 
@@ -59,7 +68,11 @@ func (p pager) url(page int) string {
 	for k, v := range p.query {
 		q[k] = v
 	}
-	q.Set("page", strconv.Itoa(page))
+	param := p.param
+	if param == "" {
+		param = "page"
+	}
+	q.Set(param, strconv.Itoa(page))
 	return p.path + "?" + q.Encode()
 }
 

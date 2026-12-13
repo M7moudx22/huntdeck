@@ -21,8 +21,22 @@ import (
 
 // Config is the fully resolved runtime configuration.
 type Config struct {
-	Listen    string     // HUNTDECK_LISTEN, host:port for the HTTP server
-	DataDir   string     // HUNTDECK_DATA_DIR, holds the database and backups
+	Listen  string // HUNTDECK_LISTEN, host:port for the HTTP server
+	DataDir string // HUNTDECK_DATA_DIR, holds the database and backups
+	// HUNTDECK_RECON_FILES: where the subfinder worker's output directory is
+	// mounted inside the container (the compose file mounts it at /recon),
+	// so a run's page can show the screenshots httpx took and the responses
+	// it stored. Empty: the probe's fields are shown, but not its files.
+	ReconFiles string // HUNTDECK_RECON_FILES
+	// HUNTDECK_RECON_RESCAN: how often programs that have been scanned
+	// before get a fresh whole-program run while a worker is checking in
+	// (default 14 days). 0 leaves the queue to the user.
+	ReconRescan time.Duration // HUNTDECK_RECON_RESCAN
+	// HUNTDECK_KEEP_RUNS: how many of a program's runs to keep in the jobs
+	// list and on its Subdomains tab (default 2; 0 keeps every run). The
+	// worker reads the same variable from its own environment to decide how
+	// many runs of files to keep on its disk.
+	ReconKeep int        // HUNTDECK_KEEP_RUNS
 	LogLevel  slog.Level // HUNTDECK_LOG_LEVEL: debug, info, warn, error
 	LogFormat string     // HUNTDECK_LOG_FORMAT: text or json
 	Proxy     *url.URL   // HUNTDECK_PROXY, optional proxy for platform traffic and the login browser
@@ -420,6 +434,12 @@ func Load(src Source) (Config, error) {
 	if cfg.ReadOnly {
 		r.errs = append(r.errs, readOnlyConflicts(cfg)...)
 	}
+	cfg.ReconFiles = r.get("HUNTDECK_RECON_FILES", "")
+	if cfg.ReconFiles != "" && !filepath.IsAbs(cfg.ReconFiles) {
+		r.errs = append(r.errs, fmt.Errorf("HUNTDECK_RECON_FILES %q: not an absolute path", cfg.ReconFiles))
+	}
+	cfg.ReconRescan = r.duration("HUNTDECK_RECON_RESCAN", 14*24*time.Hour)
+	cfg.ReconKeep = r.int("HUNTDECK_KEEP_RUNS", 2, 0, 1000)
 	cfg.SeedURL = seedURL(r.get("HUNTDECK_SEED_URL", DefaultSeedURL), &r.errs)
 	cfg.ExchangeRates = r.bool("HUNTDECK_EXCHANGE_RATES", true)
 

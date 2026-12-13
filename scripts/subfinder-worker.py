@@ -1,0 +1,1202 @@
+#!/usr/bin/env python3
+"""Run HuntDeck's subdomain reconnaissance on the machine that has subfinder.
+
+HuntDeck runs in Docker; subfinder and httpx are on your host (WSL, macOS or
+Linux). This worker asks the HuntDeck API for queued jobs, runs subfinder,
+runs httpx on what it found (technologies, titles, status codes, screenshots
+and more), saves both under an output directory on this machine, and uploads
+the subdomains so the dashboard can show them. It uses only the Python
+standard library.
+
+Typical use, beside the HuntDeck checkout:
+
+    HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py
+
+Settings (environment variables):
+
+    HUNTDECK_URL              HuntDeck's address (default http://127.0.0.1:8080)
+    HUNTDECK_WORKER_NAME      the name shown on the Recon page (default: the hostname)
+    HUNTDECK_SUBFINDER        subfinder's path (default: subfinder on PATH)
+    HUNTDECK_HTTPX            httpx's path (default: httpx on PATH; "off" skips
+                              the HTTP probe)
+    HUNTDECK_SUBDOMAIN_DIR    where results are saved
+                              (default: ~/huntdeck-subdomains)
+    HUNTDECK_WORKER_INTERVAL  seconds to wait when the queue is empty (default 3)
+    HUNTDECK_SUBFINDER_ARGS   extra arguments (default: -silent -all -nW -t 50
+                              -timeout 10)
+    HUNTDECK_SUBFINDER_TIMEOUT  seconds before a run is killed (default 3600)
+    HUNTDECK_SUBFINDER_CHUNK  domains per subfinder run; a program with more
+                              is split into chunks that each get the timeout
+                              (default 50; 0 = never split)
+    HUNTDECK_HTTPX_ARGS       extra arguments (default: -td -fr -title -nf -cl
+                              -server -cname -ip -sc -t 200 -rl 200 -location)
+    HUNTDECK_HTTPX_TIMEOUT    seconds before a probe is killed (default 3600)
+    HUNTDECK_HTTPX_SHOT_ARGS  arguments for the screenshot pass that follows a
+                              probe (default: -ss -fr -st 12 -sid 2 -t 1 -rl 5
+                              -ho --ignore-certificate-errors)
+    HUNTDECK_HTTPX_SHOT_JOBS  serial screenshot runs for one program at once
+                              (default 4; each needs its own Chrome)
+    HUNTDECK_HTTPX_SHOT_TIMEOUT  seconds before the screenshot pass is stopped
+                              (default 0 = capture every host, however long it
+                              takes; a number time-boxes the pass)
+    HUNTDECK_HTTPX_SHOT_ATTEMPTS  rounds of the screenshot pass: a host still
+                              without a capture is tried again (default 2)
+    HUNTDECK_HTTPX_SHOT_CODES which hosts get a capture: "all" (default) or
+                              "answered" to skip 404, 410 and 5xx pages
+    HUNTDECK_KEEP_RUNS        how many of a program's latest runs to keep on
+                              this disk (default 2; 0 keeps every run)
+    HUNTDECK_RECON_BATCH_JOBS how many queued jobs one subfinder and httpx run
+                              covers (default 20; 1 or 0 turns batching off)
+    HUNTDECK_RECON_BATCH_DOMAINS  the batch's domain budget: stop claiming
+                              once it is reached (default 100; 0 = no cap)
+
+Nothing here carries a token: HuntDeck has no login, so keep it on localhost
+or a private network. The worker writes every run under
+
+    <HUNTDECK_SUBDOMAIN_DIR>/<platform>/<program>/<job-id>_<what>_subs.txt
+    <HUNTDECK_SUBDOMAIN_DIR>/<platform>/<program>/<job-id>_<what>_subs_httpx.txt
+
+and also uploads the subdomain lines to HuntDeck, which is what the UI shows.
+httpx writes its screenshots under
+<HUNTDECK_SUBDOMAIN_DIR>/<platform>/<program>/output/screenshot/.
+"""
+
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+
+URL = os.environ.get("HUNTDECK_URL", "http://127.0.0.1:8080").rstrip("/")
+NAME = os.environ.get("HUNTDECK_WORKER_NAME") or os.uname().nodename
+SUBFINDER = os.environ.get("HUNTDECK_SUBFINDER", "subfinder")
+HTTPX = os.environ.get("HUNTDECK_HTTPX", "httpx")
+OUT_DIR = Path(os.environ.get("HUNTDECK_SUBDOMAIN_DIR", Path.home() / "huntdeck-subdomains")).expanduser()
+INTERVAL = float(os.environ.get("HUNTDECK_WORKER_INTERVAL", "3"))
+# -t raises how many domains (and active DNS lookups) run at once: the default
+# 10 makes a batch of 40+ domains take four or five waves, each up to
+# -max-time (10 minutes). -timeout cuts how long one slow source can hold.
+ARGS = shlex.split(os.environ.get("HUNTDECK_SUBFINDER_ARGS", "-silent -all -nW -t 50 -timeout 10"))
+TIMEOUT = float(os.environ.get("HUNTDECK_SUBFINDER_TIMEOUT", "3600"))
+# One program can list hundreds of domains, more than one -dL run covers inside
+# the timeout; each invocation gets at most this many and appends to the run's
+# file, so a large program can't fail its batch on the timeout.
+SUBFINDER_CHUNK = int(os.environ.get("HUNTDECK_SUBFINDER_CHUNK", "50"))
+HTTPX_ARGS = shlex.split(os.environ.get(
+    "HUNTDECK_HTTPX_ARGS", "-td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location"))
+HTTPX_TIMEOUT = float(os.environ.get("HUNTDECK_HTTPX_TIMEOUT", "3600"))
+# Screenshots are taken in a second pass. Inside one httpx, threads ruin it:
+# headless Chrome drops most pages when several capture at once (6 threads
+# left 2 of 24 pages captured; one at a time got 22), so each run is serial
+# (-t 1). Separate serial runs don't interfere, so the host list is split
+# between SHOT_JOBS processes: four captured 20 of 20 in 126s instead of 500s.
+# -st 12 stops a slow page after 12 seconds, -sid 2 lets it settle for 2
+# before the capture, and --ignore-certificate-errors is needed for the many
+# wildcard hosts whose certificate doesn't match their name.
+HTTPX_SHOT_ARGS = shlex.split(os.environ.get(
+    "HUNTDECK_HTTPX_SHOT_ARGS", "-ss -fr -st 12 -sid 2 -t 1 -rl 5 -ho --ignore-certificate-errors"))
+# How many serial screenshot runs work through one program's hosts at once.
+# Each run needs its own headless Chrome (about 300-500 MB), so more is not
+# faster: eight runs on a 7 GB machine left half the pages uncaptured.
+HTTPX_SHOT_JOBS = max(1, int(os.environ.get("HUNTDECK_HTTPX_SHOT_JOBS", "4")))
+# 0 means capture every host, however long it takes; a number stops that
+# run's pass after that many seconds and keeps what it captured.
+HTTPX_SHOT_TIMEOUT = float(os.environ.get("HUNTDECK_HTTPX_SHOT_TIMEOUT", "0"))
+# A page Chrome fails to load leaves a 0-byte capture; the hosts still missing
+# one at the end of a round are tried again this many rounds in total.
+HTTPX_SHOT_ATTEMPTS = max(1, int(os.environ.get("HUNTDECK_HTTPX_SHOT_ATTEMPTS", "2")))
+# Which probed hosts get a capture: "all", or "answered" to skip 404, 410
+# and 5xx pages (most of a run, and rarely worth a screenshot) and take
+# only pages that answered plus the 401/403 auth walls.
+HTTPX_SHOT_CODES = os.environ.get("HUNTDECK_HTTPX_SHOT_CODES", "all").strip().lower()
+# How many runs of a program to leave on disk. A run's numbered files are
+# kept for the newest KEEP_RUNS job IDs; older ones are removed after a
+# successful upload. 0 keeps everything.
+KEEP_RUNS = int(os.environ.get("HUNTDECK_KEEP_RUNS", "2"))
+# Several queued programs share one subfinder (-dL) and one httpx (-l) run:
+# the batch claims until it has this many jobs or domains, then splits the
+# found hosts back to the job (program) each belongs to. 0 or 1 jobs turns
+# batching off; 0 domains means no domain cap. subfinder's timeout applies
+# to the whole batch, so keep the domain budget well inside it (its default
+# of an hour is about a minute per domain).
+BATCH_JOBS = int(os.environ.get("HUNTDECK_RECON_BATCH_JOBS", "20"))
+BATCH_DOMAINS = int(os.environ.get("HUNTDECK_RECON_BATCH_DOMAINS", "100"))
+VERSION = "6"
+MAX_RESULTS = 200000
+MAX_PROBE_LINES = 20000
+HEARTBEAT_EVERY = 30  # seconds while a run is going
+
+_stop = False
+
+
+def log(msg):
+    print(f"[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def api(method, path, body=None, timeout=30):
+    """Call HuntDeck; returns (status, JSON or None)."""
+    data = None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(URL + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            raw = res.read()
+            return res.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        return e.code, (json.loads(raw) if raw else None)
+    except urllib.error.URLError as e:
+        log(f"HuntDeck is unreachable at {URL}: {e.reason}")
+        return 0, None
+
+
+_last_beat = 0.0
+
+
+def heartbeat(current_job=None, force=False, restarted=False):
+    global _last_beat
+    now = time.monotonic()
+    if not force and now - _last_beat < HEARTBEAT_EVERY:
+        return
+    _last_beat = now
+    body = {
+        "name": NAME,
+        "version": VERSION,
+        "output_dir": str(OUT_DIR),
+        "subfinder": SUBFINDER,
+        "current_job": current_job,
+    }
+    if restarted:
+        # Ask HuntDeck to queue again any job our previous process was
+        # running: a killed worker's job would otherwise look alive with
+        # this one's heartbeats and never be retried.
+        body["restarted"] = True
+    api("POST", "/api/v1/recon/worker", body)
+
+
+def safe_name(s):
+    out, dash = [], False
+    for c in s.lower():
+        if c.isalnum() or c in "._-":
+            out.append(c)
+            dash = False
+        elif not dash:
+            out.append("-")
+            dash = True
+    return "".join(out).strip("-") or "recon"
+
+
+def job_dir(job):
+    p = job.get("program") or {}
+    return OUT_DIR / safe_name(p.get("platform", "program")) / safe_name(p.get("handle", str(job["id"])))
+
+
+def job_filename(job):
+    kind = job.get("kind", "target")
+    if kind == "program":
+        what = "program"
+    elif len(job.get("targets") or []) > 1:
+        what = "targets"
+    else:
+        what = safe_name(job.get("target") or "target")
+    return f"{job['id']}_{what}_subs.txt"
+
+
+def owns_target(host, targets):
+    """Whether a found host belongs to a job: it is one of the job's
+    targets or a subdomain of one (subfinder's result for a parent)."""
+    return any(host == t or host.endswith("." + t) for t in targets)
+
+
+def write_lines(path, lines):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+
+
+# A run's numbered files: 12_program_subs.txt, 12_program_subs_httpx.txt and
+# httpx's JSON copy (....txt.json; older runs also have .csv and .md copies).
+# The stable latest_subs*.txt copies have no numeric prefix and never match.
+RUN_FILE_RE = re.compile(r"^(\d+)_.+_subs(?:\.txt|_httpx\.txt(?:\.[A-Za-z0-9]+)?)$")
+
+
+def drop_probe_extras(out_path):
+    """Remove httpx's CSV, Markdown and JSON copies of a probe.
+
+    The dashboard reads the text file and, while uploading, the JSON; after
+    that only the text file is needed, and the Markdown table can be tens of
+    megabytes."""
+    for suffix in (".csv", ".md", ".json"):
+        try:
+            os.unlink(str(out_path) + suffix)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log(f"couldn't remove {out_path}{suffix}: {e}")
+
+
+def prune_old_runs(program_dir, keep):
+    """Leave only a program's newest `keep` runs on disk.
+
+    Each run writes <job-id>_<what>_subs.txt and its httpx text file; older
+    runs' files are removed once a newer run has finished. latest_subs*.txt
+    and output/ (screenshots and responses) are left alone. keep <= 0 keeps
+    every run."""
+    if keep <= 0:
+        return
+    try:
+        names = os.listdir(program_dir)
+    except OSError as e:
+        log(f"couldn't read {program_dir} to prune old runs: {e}")
+        return
+    runs = {}
+    for name in names:
+        m = RUN_FILE_RE.match(name)
+        if m:
+            runs.setdefault(int(m.group(1)), []).append(name)
+    removed = 0
+    for job_id in sorted(runs)[:-keep]:
+        for name in runs[job_id]:
+            try:
+                os.unlink(os.path.join(program_dir, name))
+                removed += 1
+            except OSError as e:
+                log(f"couldn't remove the old run file {name}: {e}")
+    if removed:
+        log(f"kept the latest {keep} run(s); removed {removed} older file(s) from {program_dir}")
+
+
+def prune_outputs(program_dir, keep=2):
+    """Leave the newest `keep` captures and stored responses per host.
+
+    Each scan writes new files (httpx names a capture by URL hash, adding _1,
+    _2 when a name is taken), so without this a 14-day rescan grows every
+    host's directory for ever. Zero-byte captures are removed: they are a page
+    Chrome could not load, never a preview, and their name would otherwise
+    push the next capture to a _1 suffix. keep <= 0 keeps every file."""
+    for sub, exts in (("screenshot", (".png",)), ("response", None)):
+        root = Path(program_dir) / "output" / sub
+        try:
+            hosts = os.listdir(root)
+        except OSError:
+            continue
+        for host in hosts:
+            d = root / host
+            if not d.is_dir():
+                continue
+            files = []
+            try:
+                names = os.listdir(d)
+            except OSError:
+                continue
+            for name in names:
+                if exts and not name.lower().endswith(exts):
+                    continue
+                p = d / name
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
+                if st.st_size == 0:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+                    continue
+                files.append((st.st_mtime, p))
+            if keep <= 0:
+                continue
+            files.sort(key=lambda x: x[0], reverse=True)
+            for _, p in files[keep:]:
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+
+
+def run_subfinder(job, out_path, targets, stop):
+    """Run subfinder over a run's targets, heartbeating while it goes, and
+    return (returncode, stderr).
+
+    A single program can list hundreds of domains, more than one -dL run
+    covers inside the timeout, so the list is split into chunks of
+    HUNTDECK_SUBFINDER_CHUNK (default 50) and each chunk gets its own run and
+    its own timeout; their outputs are appended to the run's file."""
+    chunk = SUBFINDER_CHUNK
+    if chunk <= 0 or len(targets) <= chunk:
+        log(f"job #{job['id']}: {len(targets)} target(s), saving {out_path}")
+        return run_subfinder_once(job, out_path, targets, stop)
+    try:
+        out_path.unlink()
+    except OSError:
+        pass
+    for start in range(0, len(targets), chunk):
+        part = targets[start:start + chunk]
+        tmp = out_path.with_name(out_path.name + ".part")
+        log(f"job #{job['id']}: targets {start + 1}-{start + len(part)} of "
+            f"{len(targets)}, appending to {out_path}")
+        code, err = run_subfinder_once(job, tmp, part, stop)
+        if code != 0:
+            return code, err
+        try:
+            with open(tmp, "rb") as src, open(out_path, "ab") as dst:
+                shutil.copyfileobj(src, dst)
+        except OSError as e:
+            return 1, f"could not append subfinder's output: {e}"
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        if stop():
+            break
+    return 0, ""
+
+
+def run_subfinder_once(job, out_path, targets, stop):
+    """One subfinder invocation for one chunk of a run's targets."""
+    dir_ = out_path.parent
+    dir_.mkdir(parents=True, exist_ok=True)
+    cmd = [SUBFINDER, *ARGS]
+    if len(targets) == 1:
+        cmd += ["-d", targets[0]]
+    else:
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", prefix="targets-", dir=dir_, delete=False) as f:
+            f.write("\n".join(targets) + "\n")
+            target_file = f.name
+        cmd += ["-dL", target_file]
+    cmd += ["-o", str(out_path)]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    except OSError as e:
+        if len(targets) > 1:
+            try:
+                os.unlink(target_file)
+            except OSError:
+                pass
+        return 127, f"subfinder could not start: {e}"
+    deadline = time.monotonic() + TIMEOUT
+    try:
+        while proc.poll() is None:
+            if stop():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                return 130, "stopped"
+            if time.monotonic() > deadline:
+                proc.kill()
+                proc.wait()
+                return 124, f"subfinder timed out after {int(TIMEOUT)}s"
+            heartbeat(job["id"])
+            time.sleep(2)
+        _, err = proc.communicate()
+        return proc.returncode, (err or "").strip()
+    finally:
+        if len(targets) > 1:
+            try:
+                os.unlink(target_file)
+            except OSError:
+                pass
+
+
+def read_results(path):
+    lines, seen = [], set()
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and line not in seen:
+                    seen.add(line)
+                    lines.append(line)
+                    if len(lines) >= MAX_RESULTS:
+                        break
+    except FileNotFoundError:
+        return []
+    return lines
+
+
+def probe_path_for(subs_path):
+    """The probe's file beside a run's: 1_mint.com_subs_httpx.txt."""
+    return subs_path.with_name(subs_path.stem + "_httpx.txt")
+
+
+def read_httpx_index(path, prefix, base):
+    """Map a URL httpx has files for to the file's path under base: screenshot
+    indexes list paths relative to their own directory, response indexes
+    absolute ones. Only files that are there and not empty are kept (a page
+    Chrome can't load leaves a 0-byte screenshot), so the dashboard doesn't
+    link to nothing.
+
+    Both sides are compared through their real path: the output directory is
+    often a symlink (a Windows drive, say), and a plain relpath would turn a
+    file's own path into a crawl through '..' to the drive's mount. A path
+    that lands outside base is skipped, never followed."""
+    out = {}
+    base = Path(base)
+    real_base = Path(os.path.realpath(base))
+    try:
+        f = open(path, "r", encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return out
+    with f:
+        for line in f:
+            parts = line.rstrip("\n").split(" ", 2)
+            if len(parts) < 2 or not parts[1]:
+                continue
+            where, url = parts[0], parts[1]
+            p = Path(where)
+            if not p.is_absolute():
+                p = base / prefix / p if prefix else base / p
+            try:
+                rel = os.path.relpath(os.path.realpath(p), real_base)
+                st = (real_base / rel).stat()
+            except OSError:
+                continue
+            if rel == "." or rel.startswith(".."):
+                continue
+            if st.st_size == 0:
+                continue
+            out[url] = rel
+    return out
+
+
+def text_status(line):
+    """The status httpx printed in a line: the first bracket, as in
+    '200' or '301,404'."""
+    try:
+        code = line.split("[", 1)[1].split("]", 1)[0]
+    except IndexError:
+        return ""
+    return code if code and all(c.isdigit() or c == "," for c in code) else ""
+
+
+def worth_screenshot(status):
+    """Whether a probed host gets a capture. "all" captures every host;
+    HUNTDECK_HTTPX_SHOT_CODES=answered skips 404, 410 and 5xx pages (most of
+    a run, and rarely worth a screenshot), keeping the pages that answered
+    plus the 401/403 auth walls."""
+    if HTTPX_SHOT_CODES != "answered":
+        return True
+    codes = [int(c) for c in str(status).split(",") if c.strip().isdigit()]
+    return any(c < 400 or c in (401, 403) for c in codes)
+
+
+def probe_field(d, key):
+    v = d.get(key)
+    return "" if v is None else str(v)
+
+
+def widen_probe_files(program_dir):
+    """Let HuntDeck's container read what httpx wrote.
+
+    httpx saves its screenshots and responses in directories only its own user
+    can read (0700), and the container runs as another user. The container
+    joins the worker user's group (HUNTDECK_RECON_GID in the compose file), so
+    only those two directories are widened to 0750/0640; nothing else under
+    the program's directory changes."""
+    for sub in ("output/screenshot", "output/response"):
+        root = Path(program_dir) / sub
+        if not root.is_dir():
+            continue
+        for dirpath, _dirnames, filenames in os.walk(root):
+            try:
+                os.chmod(dirpath, 0o750)
+            except OSError as e:
+                log(f"couldn't widen {dirpath}: {e}")
+            for name in filenames:
+                try:
+                    os.chmod(os.path.join(dirpath, name), 0o640)
+                except OSError as e:
+                    log(f"couldn't widen {os.path.join(dirpath, name)}: {e}")
+
+
+def read_probe_results(out_path, program_dir=None, json_path=None):
+    """The dashboard's copy of a run's probe: httpx's fields per host, the
+    status it printed, and the screenshot and response it saved.
+
+    A batched run keeps one httpx output for several jobs; program_dir is
+    then the job's own directory (where its screenshots and responses are)
+    and json_path the batch's JSON, while out_path is the job's slice. Only
+    URLs in that slice are returned, so every job gets its own rows."""
+    out_path = Path(out_path)
+    results = read_results(out_path)
+    lines = {line.split(" ", 1)[0]: line for line in results}
+    program_dir = Path(program_dir) if program_dir else out_path.parent
+    shots = read_httpx_index(program_dir / "output/screenshot/index_screenshot.txt",
+                             "output/screenshot", program_dir)
+    responses = read_httpx_index(program_dir / "output/response/index.txt", "", program_dir)
+    out, seen = [], set()
+    json_path = Path(json_path) if json_path else Path(str(out_path) + ".json")
+    try:
+        f = open(json_path, "r", encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        f = None
+    if f is not None:
+        with f:
+            for raw in f:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    d = json.loads(raw)
+                except ValueError:
+                    continue
+                url = str(d.get("url") or d.get("input") or "").strip()
+                if not url or url in seen or (lines and url not in lines):
+                    continue
+                seen.add(url)
+                line = lines.get(url, "")
+                out.append({
+                    "line": line,
+                    "url": url,
+                    "status": text_status(line) or probe_field(d, "status_code"),
+                    "title": probe_field(d, "title"),
+                    "length": probe_field(d, "content_length"),
+                    "server": probe_field(d, "webserver"),
+                    "ip": probe_field(d, "host_ip"),
+                    "cname": ", ".join(d.get("cname") or []),
+                    "tech": ", ".join(d.get("tech") or []),
+                    "location": probe_field(d, "location"),
+                    "screenshot": shots.get(url, ""),
+                    "response": responses.get(url, ""),
+                })
+                if len(out) >= MAX_PROBE_LINES:
+                    break
+        if out:
+            return out
+    # No JSON copy (older httpx, or flags that skip it): keep the lines.
+    for line in results[:MAX_PROBE_LINES]:
+        url = line.split(" ", 1)[0]
+        out.append({"line": line, "url": url, "status": text_status(line),
+                    "screenshot": shots.get(url, ""), "response": responses.get(url, "")})
+    return out
+
+
+def copy_responses(program_dir, batch_dir, urls):
+    """Copy the stored responses a batch probe made into the job's own
+    output directory, so its page still opens them once the batch is removed.
+
+    The batch's files are scanned rather than read from httpx's index: its
+    parallel runs overwrite that file for each other, and copying only what
+    the last run happened to record left most hosts without a response."""
+    if not urls:
+        return
+    batch_root = Path(batch_dir) / "output" / "response"
+    program_dir = Path(program_dir)
+    for host in host_urls(urls):
+        src = batch_root / host
+        if not src.is_dir():
+            continue
+        for txt in src.glob("*.txt"):
+            try:
+                if txt.stat().st_size == 0:
+                    continue
+                dst = program_dir / "output" / "response" / host / txt.name
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                # Overwrite: the page shown must be this run's response, not
+                # the one left by an earlier scan of the same host.
+                shutil.copy2(txt, dst)
+            except OSError as e:
+                log(f"couldn't copy the stored response for {host}: {e}")
+    record_responses(program_dir)
+
+
+def record_responses(program_dir):
+    """Rewrite the stored-response index from the files on disk.
+
+    httpx writes that index itself, but its parallel runs overwrite it, so
+    most hosts end up unrecorded. The page also looks in the host's own
+    directory, so an index pointing at the newest non-empty stored response
+    is enough to map each host's schemes to it."""
+    root = Path(program_dir) / "output" / "response"
+    try:
+        hosts = os.listdir(root)
+    except OSError:
+        return
+    lines = []
+    for host in hosts:
+        d = root / host
+        if not d.is_dir():
+            continue
+        try:
+            files = [(p.stat().st_mtime, p.name) for p in d.glob("*.txt")
+                     if p.stat().st_size > 0]
+        except OSError:
+            continue
+        if not files:
+            continue
+        files.sort(reverse=True)
+        rel = f"{host}/{files[0][1]}"
+        lines.append(f"{rel} http://{host}\n")
+        lines.append(f"{rel} https://{host}\n")
+    if not lines:
+        return
+    tmp = root / "index.txt.tmp"
+    try:
+        tmp.write_text("".join(lines), encoding="utf-8")
+        os.replace(tmp, root / "index.txt")
+    except OSError as e:
+        log(f"couldn't record the stored responses: {e}")
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def record_shots(program_dir):
+    """Rewrite the screenshot index from the files on disk.
+
+    httpx keeps that index itself, but its runs share one directory when the
+    pass is parallel and overwrite each other's entries (the file even comes
+    out torn), so the worker writes it instead: one line per host and scheme,
+    pointing at the host's newest non-empty capture. read_httpx_index then
+    knows every host's file instead of falling back to a directory scan."""
+    root = Path(program_dir) / "output" / "screenshot"
+    try:
+        hosts = os.listdir(root)
+    except OSError:
+        return
+    lines = []
+    for host in hosts:
+        d = root / host
+        if not d.is_dir():
+            continue
+        try:
+            pngs = [(p.stat().st_mtime, p.name) for p in d.glob("*.png")
+                    if p.stat().st_size > 0]
+        except OSError:
+            continue
+        if not pngs:
+            continue
+        pngs.sort(reverse=True)
+        rel = f"{host}/{pngs[0][1]}"
+        lines.append(f"{rel} http://{host}\n")
+        lines.append(f"{rel} https://{host}\n")
+    if not lines:
+        return
+    tmp = root / "index_screenshot.txt.tmp"
+    try:
+        tmp.write_text("".join(lines), encoding="utf-8")
+        os.replace(tmp, root / "index_screenshot.txt")
+    except OSError as e:
+        log(f"couldn't record the screenshots: {e}")
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def host_urls(urls):
+    """One URL per host, https when the probe found it."""
+    best = {}
+    for url in urls:
+        host = (urlsplit(url).hostname or "").lower()
+        if not host:
+            continue
+        if host not in best or url.lower().startswith("https://"):
+            best[host] = url
+    return best
+
+
+def copy_screenshots(program_dir, batch_dir, urls):
+    """Copy a batch's captures into the job's own output directory, so its page
+    still shows them once the batch is removed.
+
+    The batch's files are scanned rather than read from httpx's index, which
+    its parallel runs overwrite for each other, and the job's index is written
+    here for the same reason."""
+    if not urls:
+        return
+    batch_root = Path(batch_dir) / "output" / "screenshot"
+    program_dir = Path(program_dir)
+    wanted = host_urls(urls)
+    for host in wanted:
+        src = batch_root / host
+        if not src.is_dir():
+            continue
+        for png in src.glob("*.png"):
+            try:
+                # A 0-byte capture means the page did not load: it must not
+                # replace a good older one.
+                if png.stat().st_size == 0:
+                    continue
+                dst = program_dir / "output" / "screenshot" / host / png.name
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(png, dst)
+            except OSError as e:
+                log(f"couldn't copy the screenshot for {host}: {e}")
+    record_shots(program_dir)
+
+
+def run_httpx(job, subs_path, hosts, stop):
+    """Probe the run's hosts with httpx; returns (path, error).
+
+    httpx is run from the program's directory so its screenshots land there
+    under output/screenshot/, not in whatever directory the worker started
+    in. A host list goes in with -l, a single host with -u. -oa also writes
+    a JSON copy beside the text file, which carries the fields the dashboard
+    shows (title, technologies, IP, CNAME) and the screenshot/response
+    indexes map each host to its saved files; the CSV, Markdown and JSON
+    copies are removed once the run is uploaded.
+    """
+    out_path = probe_path_for(subs_path)
+    if HTTPX.strip().lower() in ("", "off"):
+        return "", ""
+    cmd = [HTTPX, *HTTPX_ARGS]
+    if len(hosts) == 1:
+        cmd += ["-u", hosts[0]]
+    else:
+        cmd += ["-l", str(subs_path)]
+    cmd += ["-o", str(out_path), "-oa"]
+    log(f"job #{job['id']}: probing {len(hosts)} host(s), saving {out_path}")
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                text=True, cwd=str(subs_path.parent))
+    except OSError as e:
+        return "", f"httpx could not start: {e}"
+    deadline = time.monotonic() + HTTPX_TIMEOUT
+    while proc.poll() is None:
+        if stop():
+            proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            return (str(out_path) if out_path.exists() else ""), "stopped"
+        if time.monotonic() > deadline:
+            proc.kill()
+            proc.wait()
+            return (str(out_path) if out_path.exists() else ""), f"httpx timed out after {int(HTTPX_TIMEOUT)}s"
+        heartbeat(job["id"])
+        time.sleep(2)
+    _, err = proc.communicate()
+    err = (err or "").strip()
+    if proc.returncode != 0:
+        return (str(out_path) if out_path.exists() else ""), (
+            err[-1000:] or f"httpx exited with status {proc.returncode}")
+    return str(out_path), ""
+
+
+def captured_hosts(program_dir, since):
+    """The hosts that got a non-empty capture at or after `since` (a Unix
+    time), read from output/screenshot/<host>/*.png.
+
+    httpx names a capture by URL hash, so its file name can't be predicted;
+    one good capture in the host's directory is enough, because the dashboard
+    falls back to it for the host's other scheme or port."""
+    root = Path(program_dir) / "output" / "screenshot"
+    try:
+        hosts = os.listdir(root)
+    except OSError:
+        return set()
+    done = set()
+    for host in hosts:
+        d = root / host
+        if not d.is_dir():
+            continue
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for name in names:
+            if not name.lower().endswith(".png"):
+                continue
+            try:
+                st = os.stat(d / name)
+            except OSError:
+                continue
+            if st.st_size > 0 and st.st_mtime >= since:
+                done.add(host)
+                break
+    return done
+
+
+def run_screenshots(job, directory, urls, stop):
+    """Capture every prober host that has no fresh capture, in parallel runs.
+
+    Inside one httpx, threads ruin captures: its headless Chrome leaves most
+    pages empty when several capture at once (2 of 24 pages against 22 one at
+    a time). Separate serial runs (`-t 1`) don't interfere, so the host list
+    is split between HUNTDECK_HTTPX_SHOT_JOBS processes: four captured 20 of
+    20 in 126s where one took about 500s. Pages on wildcard certificates need
+    --ignore-certificate-errors. Whatever is still missing when a round ends
+    is tried once more, because a page Chrome fails to load leaves a 0-byte
+    file behind and a second attempt often gets it. Returns why it stopped
+    early, if it did.
+    """
+    if not urls or not HTTPX_SHOT_ARGS:
+        return ""
+    program_dir = Path(directory)
+    # One capture per host: httpx probed both schemes, and the dashboard falls
+    # back to the host's directory for the other, so capturing both only
+    # doubles the pass.
+    todo = list(host_urls(urls).values())
+    captured, why = set(), ""
+    for attempt in range(1, HTTPX_SHOT_ATTEMPTS + 1):
+        if not todo:
+            break
+        if stop():
+            why = "stopped"
+            break
+        started = time.time() - 2
+        why = screenshot_round(job, program_dir, todo, stop)
+        got = captured_hosts(program_dir, started)
+        captured |= got
+        todo = [u for u in todo if (urlsplit(u).hostname or "").lower() not in got]
+        if why:
+            break
+        if todo and attempt < HTTPX_SHOT_ATTEMPTS:
+            log(f"job #{job['id']}: {len(todo)} host(s) without a capture, trying again")
+    if captured:
+        record_shots(program_dir)
+    if todo and not why:
+        log(f"job #{job['id']}: {len(todo)} host(s) had no capture "
+            f"(the page did not load in a headless browser)")
+    return why
+
+
+def screenshot_round(job, program_dir, urls, stop):
+    """One round of the screenshot pass: every URL split between serial runs."""
+    runs = max(1, min(HTTPX_SHOT_JOBS, len(urls)))
+    procs = []
+    for i in range(runs):
+        # Interleave, so one run isn't handed all the slow hosts.
+        part = urls[i::runs]
+        list_path = program_dir / f".{job['id']}_shots_{i}.txt"
+        out_path = program_dir / f".{job['id']}_shots_{i}_out.txt"
+        try:
+            list_path.write_text("\n".join(part) + "\n", encoding="utf-8")
+        except OSError as e:
+            done = []
+            stop_runs(procs)
+            clean_shot_files(procs, done + [(list_path, out_path)])
+            return f"could not write the screenshot list: {e}"
+        cmd = [HTTPX, *HTTPX_SHOT_ARGS, "-silent", "-l", str(list_path), "-o", str(out_path)]
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                    text=True, cwd=str(program_dir))
+        except OSError as e:
+            stop_runs(procs)
+            clean_shot_files(procs, [(list_path, out_path)])
+            return f"httpx could not start the screenshot pass: {e}"
+        procs.append((proc, list_path, out_path))
+    log(f"job #{job['id']}: screenshotting {len(urls)} host(s) in {runs} parallel run(s)")
+    deadline = time.monotonic() + HTTPX_SHOT_TIMEOUT if HTTPX_SHOT_TIMEOUT > 0 else None
+    why = ""
+    while True:
+        if all(proc.poll() is not None for proc, _, _ in procs):
+            break
+        if stop():
+            stop_runs(procs)
+            why = "stopped"
+            break
+        if deadline is not None and time.monotonic() > deadline:
+            for proc, _, _ in procs:
+                if proc.poll() is None:
+                    proc.kill()
+            why = f"screenshots timed out after {int(HTTPX_SHOT_TIMEOUT)}s"
+            break
+        heartbeat(job["id"])
+        time.sleep(2)
+    if why:
+        stop_runs(procs)
+    errors = clean_shot_files(procs, [])
+    return why or errors
+
+
+def stop_runs(procs):
+    """End every screenshot process that is still running."""
+    for proc, _, _ in procs:
+        if proc.poll() is None:
+            proc.terminate()
+    for proc, _, _ in procs:
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def clean_shot_files(procs, extra):
+    """Wait for the screenshot runs, return the first error, and remove their
+    list and output files."""
+    errors = ""
+    for proc, list_path, out_path in procs:
+        try:
+            _, err = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            _, err = proc.communicate()
+        if not errors and proc.returncode not in (0, None):
+            errors = (err or "").strip()[-1000:] or (
+                f"the screenshot pass exited with status {proc.returncode}")
+        for p in (list_path, out_path):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    for list_path, out_path in extra:
+        for p in (list_path, out_path):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    return errors
+
+
+def clean_stale_batches(max_age=6 * 3600):
+    """Remove a batch's scratch directory left behind by a worker that was
+    killed outright (a normal stop removes it). Anything younger than the
+    longest a batch can take is left alone, so a second worker sharing the
+    directory is safe."""
+    try:
+        paths = list(OUT_DIR.glob(".batch-*"))
+    except OSError:
+        return
+    now = time.time()
+    for path in paths:
+        try:
+            if now - path.stat().st_mtime > max_age:
+                shutil.rmtree(path, ignore_errors=True)
+                log(f"removed an abandoned batch directory: {path}")
+        except OSError:
+            pass
+
+
+def save_latest(job, out_path, results, probe_path):
+    """A stable copy of a whole-program run, beside the dated files."""
+    if job.get("kind") != "program":
+        return
+    try:
+        with open(out_path.parent / "latest_subs.txt", "w", encoding="utf-8") as f:
+            f.write("\n".join(results) + ("\n" if results else ""))
+        if probe_path:
+            with open(probe_path, "r", encoding="utf-8", errors="replace") as src, \
+                    open(out_path.parent / "latest_subs_httpx.txt", "w", encoding="utf-8") as dst:
+                dst.write(src.read())
+    except OSError as e:
+        log(f"could not write the latest copy: {e}")
+
+
+def run_one(job):
+    """Run one job the old way: its own subfinder and its own httpx."""
+    targets = job.get("targets") or []
+    if not targets:
+        api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
+            {"worker": NAME, "error": "the job has no targets"})
+        return
+    out_path = job_dir(job) / job_filename(job)
+    heartbeat(job["id"], force=True)
+    code, err = run_subfinder(job, out_path, targets, lambda: _stop)
+    if code != 0 and not _stop:
+        log(f"job #{job['id']} failed: subfinder exited {code}: {err[-1000:]}")
+        api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
+            {"worker": NAME, "error": (err[-1000:] or f"subfinder exited with status {code}")})
+        prune_old_runs(out_path.parent, KEEP_RUNS)
+        return
+    if _stop:
+        prune_old_runs(out_path.parent, KEEP_RUNS)
+        return
+
+    results = read_results(out_path)
+    probe_path, probe_err = "", ""
+    if results:
+        heartbeat(job["id"], force=True)
+        probe_path, probe_err = run_httpx(job, out_path, results, lambda: _stop)
+        if probe_err:
+            log(f"job #{job['id']}: HTTP probe: {probe_err}")
+    probe_results = read_probe_results(probe_path) if probe_path else []
+    if probe_results:
+        shot_urls = [r["url"] for r in probe_results if worth_screenshot(r["status"])]
+        shot_err = run_screenshots(job, out_path.parent, shot_urls, lambda: _stop) if not _stop else ""
+        if shot_err:
+            log(f"job #{job['id']}: screenshots: {shot_err}")
+        prune_outputs(out_path.parent, KEEP_RUNS if KEEP_RUNS > 0 else 0)
+        if probe_path:
+            widen_probe_files(Path(probe_path).parent)
+        probe_results = read_probe_results(probe_path)
+    status, done = api("POST", f"/api/v1/recon/jobs/{job['id']}/complete",
+                       {"worker": NAME, "output_path": str(out_path), "results": results,
+                        "probe_path": probe_path, "probe_error": probe_err,
+                        "probe_results": probe_results},
+                       timeout=120)
+    if probe_path:
+        drop_probe_extras(probe_path)
+    if status == 200:
+        log(f"job #{job['id']} done: {len(results)} subdomain(s) -> {out_path}"
+            + (f", probe -> {probe_path}" if probe_path else ""))
+        save_latest(job, out_path, results, probe_path)
+    else:
+        log(f"uploading job #{job['id']} failed: HTTP {status} {done}")
+    prune_old_runs(out_path.parent, KEEP_RUNS)
+
+
+def claim_jobs():
+    """Claim the jobs of one batch: up to HUNTDECK_RECON_BATCH_JOBS jobs or
+    HUNTDECK_RECON_BATCH_DOMAINS domains, whichever comes first. A job is
+    never split, so the last one may put the batch a little over budget.
+    Returns (jobs, claim_ok); a failed claim after some jobs were taken
+    still runs them, so they aren't left running on a dead claim."""
+    jobs, domains = [], 0
+    limit = BATCH_JOBS if BATCH_JOBS > 0 else 1
+    while not _stop and len(jobs) < limit:
+        status, resp = api("POST", "/api/v1/recon/jobs/claim", {"worker": NAME})
+        if status == 0:
+            return jobs, False
+        if status != 200:
+            log(f"claim failed: HTTP {status} {resp}")
+            return jobs, False
+        job = (resp or {}).get("job")
+        if not job:
+            return jobs, True
+        targets = job.get("targets") or []
+        if not targets:
+            api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
+                {"worker": NAME, "error": "the job has no targets"})
+            continue
+        jobs.append(job)
+        domains += len(targets)
+        if BATCH_DOMAINS > 0 and domains >= BATCH_DOMAINS:
+            break
+    return jobs, True
+
+
+def complete_batch_job(job, results, batch_probe_path, probe_lines, probe_err, batch_dir):
+    """Upload one job's slice of a batch: its own subdomains file, the probe
+    lines for the hosts it found, its screenshots and stored responses."""
+    out_path = job_dir(job) / job_filename(job)
+    write_lines(out_path, results)
+    job_probe_path, job_probe_err, probe_results = "", "", []
+    if results and batch_probe_path:
+        hosts = {h.lower() for h in results}
+        urls = [u for u in probe_lines if (urlsplit(u).hostname or "").lower() in hosts]
+        if urls:
+            # a str: this path goes into the JSON body sent to HuntDeck
+            job_probe_path = str(probe_path_for(out_path))
+            write_lines(job_probe_path, [probe_lines[u] for u in urls])
+            shot_urls = [u for u in urls if worth_screenshot(text_status(probe_lines[u]))]
+            if shot_urls and not _stop:
+                shot_err = run_screenshots(job, batch_dir, shot_urls, lambda: _stop)
+                if shot_err:
+                    log(f"job #{job['id']}: screenshots: {shot_err}")
+            copy_screenshots(out_path.parent, batch_dir, urls)
+            copy_responses(out_path.parent, batch_dir, urls)
+            prune_outputs(out_path.parent, KEEP_RUNS if KEEP_RUNS > 0 else 0)
+            widen_probe_files(out_path.parent)
+            probe_results = read_probe_results(job_probe_path, program_dir=out_path.parent,
+                                               json_path=Path(str(batch_probe_path) + ".json"))
+        job_probe_err = probe_err
+    elif probe_err:
+        job_probe_err = probe_err
+    status, done = api("POST", f"/api/v1/recon/jobs/{job['id']}/complete",
+                       {"worker": NAME, "output_path": str(out_path), "results": results,
+                        "probe_path": job_probe_path, "probe_error": job_probe_err,
+                        "probe_results": probe_results},
+                       timeout=120)
+    if status == 200:
+        log(f"job #{job['id']} done (batch): {len(results)} subdomain(s) -> {out_path}"
+            + (f", probe -> {job_probe_path}" if job_probe_path else ""))
+        save_latest(job, out_path, results, job_probe_path)
+    else:
+        log(f"uploading job #{job['id']} failed: HTTP {status} {done}")
+    prune_old_runs(out_path.parent, KEEP_RUNS)
+
+
+def run_batch(jobs):
+    """One subfinder -dL and one httpx -l for several jobs, then each job's
+    slice is uploaded to it. The jobs keep their own pages and files."""
+    first = jobs[0]
+    batch_dir = Path(tempfile.mkdtemp(prefix=".batch-", dir=OUT_DIR))
+    try:
+        targets, seen = [], set()
+        for job in jobs:
+            for t in job["targets"]:
+                if t not in seen:
+                    seen.add(t)
+                    targets.append(t)
+        combined = batch_dir / "subs.txt"
+        log(f"batch #{first['id']}..#{jobs[-1]['id']}: {len(jobs)} job(s), {len(targets)} target(s)")
+        code, err = run_subfinder(first, combined, targets, lambda: _stop)
+        if code != 0:
+            if not _stop:
+                log(f"batch #{first['id']}..#{jobs[-1]['id']} failed: subfinder exited {code}: {err[-1000:]}")
+                for job in jobs:
+                    api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
+                        {"worker": NAME, "error": (err[-1000:] or f"subfinder exited with status {code}")})
+                    prune_old_runs(job_dir(job), KEEP_RUNS)
+            return
+
+        results = read_results(combined)
+        by_job = {job["id"]: [] for job in jobs}
+        for host in results:
+            for job in jobs:
+                if owns_target(host, job["targets"]):
+                    by_job[job["id"]].append(host)
+
+        # One httpx -l for every host the whole batch found.
+        batch_probe_path, probe_err, probe_lines = "", "", {}
+        if results:
+            heartbeat(first["id"], force=True)
+            batch_probe_path, probe_err = run_httpx(first, combined, results, lambda: _stop)
+            if probe_err:
+                log(f"batch #{first['id']}..#{jobs[-1]['id']}: HTTP probe: {probe_err}")
+            if batch_probe_path:
+                probe_lines = {line.split(" ", 1)[0]: line for line in read_results(batch_probe_path)}
+
+        # Each job's pages, probe rows, screenshots and responses are
+        # finished together: its captures are taken first, then it is
+        # uploaded, so a program appears complete instead of showing a
+        # screenshot-less job page for the whole batch's pass.
+        for job in jobs:
+            complete_batch_job(job, by_job[job["id"]], batch_probe_path, probe_lines, probe_err, batch_dir)
+    finally:
+        shutil.rmtree(batch_dir, ignore_errors=True)
+
+
+def main():
+    global _stop, OUT_DIR
+    if not OUT_DIR.is_absolute():
+        OUT_DIR = Path.cwd() / OUT_DIR
+
+    def on_signal(signum, _frame):
+        global _stop
+        _stop = True
+        log(f"stopping ({signal.Signals(signum).name}); the current run is ended")
+
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)
+
+    log(f"worker {NAME}: {URL}, subfinder {SUBFINDER}, output {OUT_DIR}")
+    clean_stale_batches()
+    heartbeat(force=True, restarted=True)
+    while not _stop:
+        jobs, claim_ok = claim_jobs()
+        if not jobs:
+            heartbeat()
+            time.sleep(INTERVAL if claim_ok else min(INTERVAL * 3, 30))
+            continue
+        if len(jobs) == 1:
+            run_one(jobs[0])
+        else:
+            run_batch(jobs)
+    heartbeat(force=True)
+    log("stopped")
+
+
+if __name__ == "__main__":
+    main()

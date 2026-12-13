@@ -176,4 +176,9 @@ var seedLeftOut = map[string]string{
 	"test_credentials":      "the user's test accounts on programs' systems: secrets",
 	"test_credential_reads": "when the user's test accounts were read",
 	"fx_rates":              "each install reads them when it has earnings to convert",
+	"recon_jobs":            "the user's own reconnaissance jobs",
+	"recon_results":         "the user's own reconnaissance results",
+	"recon_probe_lines":     "the user's own reconnaissance results",
+	"recon_findings":        "the user's own reconnaissance results",
+	"recon_workers":         "the user's own reconnaissance worker",
 }

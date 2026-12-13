@@ -25,6 +25,9 @@ stay browsable.
 |---|---|---|
 | `HUNTDECK_LISTEN` | `0.0.0.0:8080` | HTTP listen address inside the container |
 | `HUNTDECK_DATA_DIR` | `/data` | Database and backups |
+| `HUNTDECK_RECON_FILES` | — | Where the subfinder worker's output directory is mounted (the compose file mounts it read-only at `/recon`), so a run's page can show the screenshots and stored responses httpx saved; unset: the probe's fields show, its files don't |
+| `HUNTDECK_RECON_RESCAN` | `336h` | While a worker is checking in, queue a fresh whole-program reconnaissance run for every program you have scanned before whose last run is older than this (two weeks by default); `0` queues runs only by hand. A program never scanned, or one you ignored, is left alone, so this doesn't start thousands of scans. The worker still does all the work, so this adds no outbound traffic from HuntDeck |
+| `HUNTDECK_KEEP_RUNS` | `2` | How many runs of each program to keep in HuntDeck (the jobs list and the Subdomains tab) and, with the worker reading the same variable in its own environment, as files on its disk: the latest and the previous run; `0` keeps every run |
 | `HUNTDECK_ALLOWED_HOSTS` | — | Extra hostnames you open HuntDeck by, comma-separated (IPs and `localhost` always work) |
 | `HUNTDECK_EXCHANGE_RATES` | `true` | Show earnings paid in other currencies in US dollars, each payment at its award day's rate: HuntDeck reads the European Central Bank's reference rates (`www.ecb.europa.eu`, no account or key) only when you have such earnings, about once a day, plus once the history back to 1999 if a payment is older than 90 days. `false` reads nothing and keeps each currency's total apart |
 | `HUNTDECK_SEED_URL` | the public starter seed | Where a new install downloads its starter seed on its first start, once, into an empty database (see [seeds](seeds.md)); `off` to start empty. An https URL, with its SHA-256 at the same URL plus `.sha256` |

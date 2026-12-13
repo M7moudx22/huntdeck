@@ -35,6 +35,12 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.DBPath() != "/data/huntdeck.db" || cfg.BackupDir() != "/data/backups" {
 		t.Errorf("paths: %s %s", cfg.DBPath(), cfg.BackupDir())
 	}
+	if cfg.ReconRescan != 14*24*time.Hour {
+		t.Errorf("ReconRescan = %v; want two weeks", cfg.ReconRescan)
+	}
+	if cfg.ReconKeep != 2 {
+		t.Errorf("ReconKeep = %d; want two runs", cfg.ReconKeep)
+	}
 }
 
 func TestLoadValues(t *testing.T) {

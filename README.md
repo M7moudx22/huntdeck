@@ -37,7 +37,14 @@ copy adds yours.
 - **Straight into your tools.** Plain-text target lists for recon pipelines,
   Burp, ZAP and Caido scope files, CSV, Atom feeds, a scope check for
   subfinder output (`… | curl --data-binary @- …/api/v1/match?format=txt`),
-  and a REST API with an OpenAPI description.
+  and a REST API with an OpenAPI description. Queue subdomain enumeration
+  from a target or a whole program, run it with subfinder and probe what it
+  found with httpx on your own machine (a small worker, one command), and
+  read what it found on the program's page or all programs at once on
+  Results: each host's status, title, technologies and address, its
+  screenshot on hover and the response httpx stored on click, plus raw
+  plain-text lists (`/api/v1/results` and `/api/v1/results_httprobe`); the
+  files stay on your disk too. [How](docs/recon.md).
 - **Your reports and your numbers.** Your own reports on HackerOne, Bugcrowd
   and Intigriti, read with the logins HuntDeck already has (titles, states,
   severities, dates and bounties; never write-ups or comments), plus any you
@@ -172,6 +179,8 @@ for each platform, including request budgets: [docs/platforms.md](docs/platforms
   shortcuts
 - [API and command line](docs/api.md): endpoints, exports, piping recon
   output through the scope check
+- [Subdomain reconnaissance](docs/recon.md): the subfinder worker, where it
+  saves results, and the Recon page
 - [Notifications](docs/notifications.md): Discord, Telegram, webhooks and
   their rules
 - [Platforms](docs/platforms.md): what's read from each platform, and how

@@ -258,6 +258,7 @@ func serveOnce(parent context.Context, stderr io.Writer) (code int, again bool) 
 	deps := web.Deps{
 		Log: log, DB: a.db, Store: a.store, Poller: poller, Progress: progress, Platforms: infos, WebSyncs: webSyncs, Schedule: sched,
 		Version: version.String(), AllowedHosts: a.cfg.AllowedHosts, Timezone: a.cfg.Timezone, Notify: notifier, VNC: vnc,
+		ReconFiles: a.cfg.ReconFiles, ReconRescan: a.cfg.ReconRescan, ReconKeep: a.cfg.ReconKeep,
 		Browser: host, Accounts: a.saved, Restart: restart, ReadOnly: a.cfg.ReadOnly, FeedbackEmail: a.cfg.FeedbackEmail, ClientIPHeader: a.cfg.ClientIPHeader, PublicURL: a.cfg.PublicURL, XAccount: a.cfg.XAccount, RepoURL: a.cfg.RepoURL,
 		TurnstileSitekey: a.cfg.TurnstileSitekey, ExchangeRates: a.cfg.ExchangeRates,
 	}
@@ -371,6 +372,13 @@ func serveOnce(parent context.Context, stderr io.Writer) (code int, again bool) 
 		defer wg.Done()
 		web.Warm(ctx, deps)
 	}()
+	if !a.cfg.ReadOnly && a.cfg.ReconRescan > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			web.WarmRecon(ctx, deps) // refresh every program's recon on its deadline
+		}()
+	}
 
 	exit := 0
 	select {

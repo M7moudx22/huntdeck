@@ -40,12 +40,12 @@ func TestTargetsAssetKinds(t *testing.T) {
 	} {
 		_, body := e.do(c, http.MethodGet, "/targets?kind="+tt.kind, nil, nil)
 		for _, w := range tt.want {
-			if !strings.Contains(body, `title="`+w+`">`+w+`</td>`) {
+			if !strings.Contains(body, `title="`+w+`">`+w) {
 				t.Errorf("kind=%s lacks %s", tt.kind, w)
 			}
 		}
 		for _, n := range tt.not {
-			if strings.Contains(body, `>`+n+`</td>`) {
+			if strings.Contains(body, `title="`+n+`">`+n) {
 				t.Errorf("kind=%s lists %s", tt.kind, n)
 			}
 		}

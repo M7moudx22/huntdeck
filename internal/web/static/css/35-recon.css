@@ -1,0 +1,185 @@
+/* Recon (recon.html, reconjob.html, partials/program-subdomains.html):
+   subdomain enumeration jobs and what the subfinder worker found. */
+.recon .panel + .panel { margin-top: 16px; }
+.recon-lede { max-width: 780px; margin: 0 16px 12px; color: var(--text-2); line-height: 1.55; }
+.recon-lede .pn { display: inline-flex; vertical-align: bottom; }
+.recon-lede:last-child { margin-bottom: 0; }
+.recon .muted.small { margin: 0 16px 10px; }
+.recon-cmd { margin: 0 16px 10px; padding: 10px 12px; overflow: auto; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--surface-2); color: var(--text-2); font: 12.5px/1.6 var(--mono); }
+.recon-cmd code { font-size: inherit; }
+
+/* Status chips: a colour per state (the classes are store's), shaped as a
+   pill with a dot so a row's state reads at a glance. */
+.chip.recon-on, .chip.recon-done { background: var(--good-weak); color: var(--good); }
+.chip.recon-off, .chip.recon-queued { background: var(--info-weak); color: var(--info); }
+.chip.recon-running { background: var(--accent-weak); color: var(--accent); }
+.chip.recon-failed { background: var(--bad-weak); color: var(--bad); }
+.chip.recon-canceled { background: var(--surface-3); color: var(--muted); }
+.chip.recon-on, .chip.recon-done, .chip.recon-off, .chip.recon-queued, .chip.recon-running,
+.chip.recon-failed, .chip.recon-canceled,
+.chip.recon-http-2, .chip.recon-http-3, .chip.recon-http-4, .chip.recon-http-5 {
+  gap: 5px; height: 22px; padding: 0 9px 0 8px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent); font-weight: 650; }
+.chip.recon-on::before, .chip.recon-done::before, .chip.recon-off::before, .chip.recon-queued::before,
+.chip.recon-running::before, .chip.recon-failed::before, .chip.recon-canceled::before,
+.chip.recon-http-2::before, .chip.recon-http-3::before, .chip.recon-http-4::before, .chip.recon-http-5::before {
+  content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor;
+  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 16%, transparent); }
+@media (prefers-reduced-motion: no-preference) {
+  .chip.recon-running::before { animation: recon-pulse 1.4s ease-in-out infinite; }
+}
+@keyframes recon-pulse { 50% { opacity: 0.3; } }
+
+/* Filter chips on the jobs panel. */
+.recon-filters { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.recon-filters .fchip { text-transform: capitalize; }
+
+/* The program picker: one list in the Programs page's row style (platform
+   tag, name, chips), across the panel like the Jobs list, with the target
+   and button kept in reach while the list scrolls. */
+.recon-programs .rp-pick { width: 36px; text-align: center; }
+.recon-programs .rp-pick input { width: 15px; height: 15px; vertical-align: middle; }
+.recon-programs .rp-scope { width: 104px; }
+.recon-programs .rp-finds { width: 124px; }
+.recon-programs td .pn { max-width: 100%; }
+.recon-pick .recon-actions { position: sticky; bottom: 0; z-index: 2; border-top: 1px solid var(--border); background: var(--surface); }
+.recon-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 12px 16px; }
+.recon-actions form { margin: 0; }
+.recon-target { display: flex; flex: 1 1 280px; gap: 8px; align-items: center; color: var(--text-2); font-size: 12.5px; }
+.recon-target input { flex: 1; min-width: 0; height: 30px; }
+.recon-search { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 16px 12px; }
+.recon-search .search { flex: 0 1 360px; max-width: 100%; }
+.recon-search .search.sm input[type="search"] { width: 100%; }
+
+/* The results panel's two views (subdomains and the HTTP probe's probe table)
+   share one panel, switched by the tabs in its header. */
+.recon-tabs { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--surface-2); }
+.recon-tabs [role="tab"] { display: inline-flex; gap: 6px; align-items: center; height: 26px; padding: 0 10px;
+  border: 0; border-radius: 5px; background: transparent; color: var(--muted); font: inherit; font-size: 12px;
+  font-weight: 600; cursor: pointer; }
+.recon-tabs [role="tab"]:hover { color: var(--text); }
+.recon-tabs [role="tab"][aria-selected="true"] { background: var(--surface); color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
+.recon-tabs [role="tab"] .count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.recon-tabs [role="tab"][aria-selected="true"] .count { color: var(--text-2); }
+.recon-summary { margin: 10px 16px 8px; color: var(--muted); font-size: 12px; }
+/* A long list starts as a short preview; the arrow shows the rest of the page. */
+.recon-more { display: inline-flex; gap: 6px; align-items: center; margin: 10px 16px 4px; }
+.recon-more .i { width: 14px; height: 14px; transform: rotate(90deg); transition: transform .15s ease; }
+.recon-more[aria-expanded="true"] .i { transform: rotate(-90deg); }
+
+/* A run's details. */
+.recon-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; margin: 0 16px 12px; font-size: 12.5px; }
+.recon-meta dt { color: var(--muted); }
+.recon-meta dd { margin: 0; overflow-wrap: anywhere; }
+
+/* One row's or panel's live status while a worker runs. */
+.recon-jobs .recon-out { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recon-results td.mono { overflow-wrap: anywhere; }
+
+/* The HTTP probe's table: httpx's fields, one host per row. Only the status
+   is coloured (as a chip); hovering a host's port previews its screenshot. */
+.chip.recon-http-2 { background: var(--good-weak); color: var(--good); }
+.chip.recon-http-3 { background: var(--info-weak); color: var(--info); }
+.chip.recon-http-4 { background: var(--warn-weak); color: var(--warn); }
+.chip.recon-http-5 { background: var(--bad-weak); color: var(--bad); }
+.recon-probes .probe-port { width: 74px; font-variant-numeric: tabular-nums; }
+.recon-probes .probe-shot[data-probe-shot] { border-bottom: 1px dotted var(--muted); }
+.recon-probes .probe-status { width: 152px; }
+.recon-probes .probe-len { width: 82px; }
+.recon-probes .probe-server { width: 132px; }
+.recon-probes .probe-ip { width: 132px; }
+.recon-probes .probe-tech { max-width: 200px; }
+.recon-probes .probe-cname { max-width: 220px; }
+.recon-probes .probe-title { max-width: 260px; }
+.recon-probes .probe-title, .recon-probes .probe-tech, .recon-probes .probe-server,
+.recon-probes .probe-cname, .recon-probes .probe-ip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recon-probes td.mono { overflow-wrap: anywhere; }
+/* The whole header cell is the sort link, not just its words. */
+.recon-probes th a { display: block; margin: -7px -12px; padding: 7px 12px; color: var(--muted);
+  text-decoration: none; white-space: nowrap; }
+.recon-probes th:first-child a { margin-left: -16px; padding-left: 16px; }
+.recon-probes th:last-child a { margin-right: -16px; padding-right: 16px; }
+.recon-probes th a:hover, .recon-probes th a:focus-visible { color: var(--text); text-decoration: underline; }
+.recon-probes [data-probe-shot] { cursor: zoom-in; }
+.recon-probe .recon-note { margin: 0 16px 10px; }
+.recon-probes .probe-host a { color: var(--text); text-decoration: none; border-bottom: 1px dotted var(--muted); }
+.recon-probes .probe-host a:hover, .recon-probes .probe-host a:focus-visible { color: var(--accent); border-bottom-color: var(--accent); }
+.probe-shot-pop { position: fixed; z-index: 40; padding: 4px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); box-shadow: 0 10px 30px rgb(0 0 0 / 0.25); pointer-events: none; }
+.probe-shot-pop img { display: block; width: 320px; max-height: 220px; object-fit: cover; object-position: top; border-radius: 5px; }
+/* Clicking a port opens its screenshot large, with the page's other
+   screenshots one arrow away. */
+dialog.probe-slides { width: min(1500px, 96vw); max-width: 96vw; max-height: 94vh; margin: auto; padding: 0;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); overflow: hidden; }
+dialog.probe-slides::backdrop { background: rgb(0 0 0 / 0.72); }
+.probe-slides-head { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.probe-slides-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.probe-slides-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.probe-slides-head .grow { flex: 1; }
+.probe-slides-zoom { display: inline-flex; gap: 6px; align-items: center; }
+.probe-slides-zoom button { min-width: 34px; }
+.probe-slides-stage { position: relative; display: flex; align-items: stretch; min-height: 240px;
+  max-height: calc(94vh - 108px); background: var(--surface-2); }
+.probe-slides-viewport { flex: 1; display: flex; align-items: center; justify-content: center;
+  min-width: 0; max-height: calc(94vh - 108px); overflow: auto; }
+.probe-slides-viewport.zoomed { align-items: flex-start; justify-content: flex-start; }
+.probe-slides-viewport img { display: block; width: auto; height: auto; max-width: 100%; max-height: calc(94vh - 108px);
+  object-fit: contain; background: #fff; }
+.probe-slides-viewport img.zoomed { max-width: none; max-height: none; cursor: grab; }
+.probe-slides-nav { position: absolute; top: 50%; transform: translateY(-50%); display: flex; align-items: center;
+  justify-content: center; width: 42px; height: 64px; padding: 0; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); color: var(--text); cursor: pointer; opacity: 0.85; }
+.probe-slides-nav:hover, .probe-slides-nav:focus-visible { opacity: 1; background: var(--surface-2); }
+.probe-slides-nav.prev { left: 10px; }
+.probe-slides-nav.next { right: 10px; }
+.probe-slides-nav.prev svg { transform: rotate(180deg); }
+.probe-slides-nav svg { width: 20px; height: 20px; }
+.probe-slides-note { margin: 0; padding: 8px 14px; color: var(--muted); font-size: 12px; text-align: center; }
+dialog.probe-response { width: min(1000px, 94vw); max-height: 88vh; margin: auto; padding: 0; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--surface); color: var(--text); }
+dialog.probe-response::backdrop { background: rgb(0 0 0 / 0.45); }
+.probe-response-head { position: sticky; top: 0; display: flex; gap: 10px; align-items: center; padding: 10px 14px;
+  border-bottom: 1px solid var(--border); background: var(--surface); }
+.probe-response-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.probe-response pre { margin: 0; padding: 14px; max-height: 70vh; overflow: auto; font-size: 12px; line-height: 1.45;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.recon-stats { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0 16px 4px; color: var(--text-2); font-size: 12.5px; }
+.recon-stats b { color: var(--text); font-weight: 600; }
+
+/* The search button beside a target (targets page, scope tab). */
+.recon-inline { display: inline-flex; margin-left: 6px; vertical-align: middle; }
+.recon-inline .icon-btn { width: 22px; height: 22px; }
+.recon-inline .icon-btn .i { width: 13px; height: 13px; }
+
+/* The worker table: an action column for forgetting one that stopped. */
+.recon-workers th.c-acts { width: 76px; }
+.recon-workers td.acts form { display: inline; margin: 0; }
+
+/* A run's HTTP probe rows, and the Jobs table's probed count. */
+.recon-jobs .rj-probe { width: 84px; }
+
+@media (max-width: 900px) {
+  .recon-probes .probe-tech, .recon-probes .probe-cname { display: none; }
+}
+
+@media (max-width: 700px) {
+  .recon-target { flex-basis: 100%; }
+  .recon-jobs .recon-out { max-width: 120px; }
+  .recon-jobs .rj-probe { display: none; }
+  .recon-programs .rp-finds { display: none; }
+}
+
+/* Status filter chips above the Results page's probed hosts. */
+.recon-chips { justify-content: flex-start; }
+.recon-chips .recon-filters .fchip { text-transform: none; }
+
+/* A finished job's duration, beside when it was requested. */
+.recon-jobs .rj-took { white-space: nowrap; }
+/* A probe row's link to the live host, kept small beside its name. */
+.recon-probes .probe-visit { width: 20px; height: 20px; margin-left: 4px; vertical-align: text-bottom; opacity: 0.55; }
+.recon-probes .probe-visit:hover { opacity: 1; }
+.recon-probes .probe-visit .i { width: 12px; height: 12px; }
+.probe-response-head { flex-wrap: wrap; }

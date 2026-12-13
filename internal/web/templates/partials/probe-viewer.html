@@ -1,0 +1,37 @@
+{{/* The screenshot preview that follows the pointer over a probe value, the
+   large slideshow a click opens (with zoom), and the dialog a host name opens
+   its stored response in. One copy for the run page and the Results page, so
+   both behave the same. */}}
+{{define "probe-viewer"}}
+<div class="probe-shot-pop" id="probe-shot-pop" hidden><img id="probe-shot-img" alt="" loading="lazy"></div>
+<dialog class="probe-slides" id="probe-slides" aria-label="Screenshot preview">
+  <div class="probe-slides-head">
+    <b id="probe-slides-title">Screenshot</b>
+    <span class="probe-slides-count" id="probe-slides-count" aria-live="polite"></span>
+    <span class="grow"></span>
+    <span class="probe-slides-zoom" role="group" aria-label="Zoom">
+      <button type="button" class="button secondary small" id="probe-slides-zoom-out" aria-label="Zoom out" title="Zoom out (−)">−</button>
+      <button type="button" class="button secondary small" id="probe-slides-zoom-reset" aria-label="Fit to screen" title="Fit to screen (0)">Fit</button>
+      <button type="button" class="button secondary small" id="probe-slides-zoom-in" aria-label="Zoom in" title="Zoom in (+)">+</button>
+    </span>
+    <form method="dialog"><button class="button secondary small">Close</button></form>
+  </div>
+  <div class="probe-slides-stage">
+    <button type="button" class="probe-slides-nav prev" id="probe-slides-prev" aria-label="Previous screenshot"><svg class="i"><use href="#i-chev"/></svg></button>
+    <div class="probe-slides-viewport" id="probe-slides-viewport"><img id="probe-slides-img" alt=""></div>
+    <button type="button" class="probe-slides-nav next" id="probe-slides-next" aria-label="Next screenshot"><svg class="i"><use href="#i-chev"/></svg></button>
+  </div>
+  <p class="probe-slides-note" id="probe-slides-note">Use ← and → for every screenshot · + and − to zoom · Esc to close</p>
+</dialog>
+<dialog class="probe-response" id="probe-response">
+  <div class="probe-response-head">
+    <b id="probe-response-title">Stored response</b>
+    <span class="grow"></span>
+    <button type="button" class="button secondary small" id="probe-response-copy" title="Copy this response"><svg class="i"><use href="#i-copy"/></svg><span class="label">Copy</span></button>
+    <a class="button secondary small" id="probe-response-download" href="#" download title="Save this response as a file"><svg class="i"><use href="#i-download"/></svg><span class="label">Download</span></a>
+    <a class="button secondary small" id="probe-response-open" href="#" target="_blank" rel="noopener" title="Open this response in a new tab"><svg class="i"><use href="#i-external"/></svg><span class="label">Open</span></a>
+    <form method="dialog"><button class="button secondary small">Close</button></form>
+  </div>
+  <pre class="mono" id="probe-response-body"></pre>
+</dialog>
+{{end}}

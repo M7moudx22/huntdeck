@@ -10,13 +10,23 @@ services:
     volumes:
       # a named volume by default, or a host directory (writable by UID 65532)
       - ${HUNTDECK_DATA_PATH:-huntdeck-data}:/data
+      # the subfinder worker's output directory, read-only: a run's page
+      # serves the screenshots and responses httpx saved there
+      - ${HUNTDECK_RECON_PATH:-${HOME}/huntdeck-subdomains}:/recon:ro
     env_file:
       - path: .env
         required: false
+    # httpx saves its screenshots and responses in 0700 directories, owned
+    # by the worker's user. The worker widens them to 0750/0640, and the
+    # container joins that user's group to read them (default 1000; set
+    # HUNTDECK_RECON_GID to your group ID if it differs).
+    group_add:
+      - "${HUNTDECK_RECON_GID:-1000}"
     environment:
       # Fixed by the image's layout, whatever .env says for running without Docker.
       HUNTDECK_LISTEN: 0.0.0.0:8080
       HUNTDECK_DATA_DIR: /data
+      HUNTDECK_RECON_FILES: /recon
     read_only: true
     tmpfs:
       - /tmp # scratch space for the login browser (Chrome) and its display

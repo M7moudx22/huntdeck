@@ -35,6 +35,8 @@ type scopeView struct {
 	Same             string
 	// Hidden are the filter form's other choices.
 	Hidden []param
+	// Next is this tab's address, for a recon form's return.
+	Next string
 }
 
 // scopeLink is one choice on the Scope tab, with its count.
@@ -66,6 +68,7 @@ func (d *programData) scopeView(r *http.Request) scopeView {
 		Show:  oneOf(q.Get("show"), "in", "out", "removed"),
 		Query: strings.TrimSpace(q.Get("q")),
 		Order: oneOf(q.Get("order"), "", "added"),
+		Next:  r.URL.RequestURI(),
 	}
 	all := isTrue(q.Get("all"))
 	lists := map[string][]store.EntryView{"in": d.InScope, "out": d.OutOfScope, "removed": d.Removed}

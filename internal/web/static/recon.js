@@ -1,0 +1,482 @@
+// Recon: keeps queued and running jobs' status fresh while their page is
+// open. The worker updates HuntDeck, not the page; this asks the API for
+// each unfinished job's state and reloads once it has finished (so the
+// results and the runs list appear). Finished rows are never polled, so a
+// page with done jobs doesn't reload in a loop. It does nothing on a
+// read-only copy or without JS.
+(() => {
+  "use strict";
+  initProbe();
+  initTabs();
+  initCollapse();
+
+  const unfinished = new Set(["queued", "running"]);
+  const terminal = new Set(["done", "failed", "canceled"]);
+
+  const jobs = new Map();
+  for (const row of document.querySelectorAll("[data-recon-job]")) {
+    const chip = row.querySelector("[data-recon-status]");
+    const status = chip ? chip.textContent.trim() : "";
+    if (unfinished.has(status)) jobs.set(row.dataset.reconJob, row);
+  }
+  const live = document.querySelector("[data-recon-live]");
+  const liveID = live && live.dataset.reconLive ? live.dataset.reconLive : "";
+  if (liveID && !jobs.has(liveID)) jobs.set(liveID, null);
+  if (!jobs.size) return;
+
+  let timer = 0;
+  let reloading = false;
+
+  function stop() {
+    if (timer) clearInterval(timer);
+    timer = 0;
+  }
+
+  function reload() {
+    if (reloading) return;
+    reloading = true;
+    stop();
+    location.reload();
+  }
+
+  async function poll() {
+    for (const [id, row] of jobs) {
+      let job;
+      try {
+        const res = await fetch("/api/v1/recon/jobs/" + encodeURIComponent(id), {
+          headers: { Accept: "application/json" },
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!res.ok) continue;
+        job = (await res.json());
+      } catch {
+        continue;
+      }
+      if (!job || terminal.has(job.status)) {
+        // Finished: show the page the server renders now, with its results
+        // and without the cancel button. The reloaded page has no
+        // unfinished rows, so this happens once.
+        reload();
+        return;
+      }
+      if (!row) continue;
+      const chip = row.querySelector("[data-recon-status]");
+      if (chip && chip.textContent.trim() !== job.status) {
+        chip.textContent = job.status;
+        chip.className = "chip recon-" + job.status;
+      }
+      const count = row.querySelector("[data-recon-count]");
+      if (count && job.results !== undefined) count.textContent = String(job.results);
+      const out = row.querySelector("[data-recon-output]");
+      if (out && job.output_path) {
+        const span = document.createElement("span");
+        span.title = job.output_path;
+        span.textContent = job.output_path.length > 48 ? job.output_path.slice(0, 45) + "…" : job.output_path;
+        out.replaceChildren(span);
+      }
+      if (!unfinished.has(job.status)) {
+        reload();
+        return;
+      }
+    }
+  }
+
+  function start() {
+    if (timer || reloading) return;
+    poll();
+    timer = setInterval(poll, 5000);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stop();
+    else start();
+  });
+  start();
+
+  // Probe table: hovering a value (port, status, title, tech, length, server,
+  // CNAME or IP) previews the screenshot httpx took of that host; clicking one
+  // opens it large, with the page's other screenshots a click or arrow key
+  // away. Clicking a host shows the response httpx stored, in a dialog rather
+  // than a new page (the link still works without JS).
+  function initProbe() {
+    const pop = document.getElementById("probe-shot-pop");
+    const popImg = document.getElementById("probe-shot-img");
+    const dlg = document.getElementById("probe-response");
+    const dlgTitle = document.getElementById("probe-response-title");
+    const dlgBody = document.getElementById("probe-response-body");
+    const dlgCopy = document.getElementById("probe-response-copy");
+    const dlgDownload = document.getElementById("probe-response-download");
+    const dlgOpen = document.getElementById("probe-response-open");
+    const slides = document.getElementById("probe-slides");
+    const slidesImg = document.getElementById("probe-slides-img");
+    const slidesTitle = document.getElementById("probe-slides-title");
+    const slidesCount = document.getElementById("probe-slides-count");
+    const slidesNote = document.getElementById("probe-slides-note");
+    const slidesPrev = document.getElementById("probe-slides-prev");
+    const slidesNext = document.getElementById("probe-slides-next");
+    const viewport = document.getElementById("probe-slides-viewport");
+    const zoomIn = document.getElementById("probe-slides-zoom-in");
+    const zoomOut = document.getElementById("probe-slides-zoom-out");
+    const zoomReset = document.getElementById("probe-slides-zoom-reset");
+    // The run page has all of it; the Results page has the same tables but
+    // only the host names open anything. Each part works on its own, so a
+    // missing dialog never switches the others off.
+    const canPreview = !!(pop && popImg);
+    const canSlides = !!(slides && slidesImg);
+    const canResponse = !!(dlg && dlgTitle && dlgBody);
+    if (!canPreview && !canSlides && !canResponse) return;
+
+    let hideTimer = 0;
+    let shots = [];
+    let at = 0;
+    // Every host with a screenshot in this run, once the page has asked for
+    // it: the table shows 100 a page, the slideshow shouldn't.
+    let everyShots = null;
+    let everyKey = "";
+    let zoom = 1;
+    const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6];
+
+    function place(cell) {
+      const r = cell.getBoundingClientRect();
+      const w = pop.offsetWidth || 330;
+      const h = pop.offsetHeight || 240;
+      let left = r.left;
+      if (left + w > window.innerWidth - 8) left = window.innerWidth - w - 8;
+      let top = r.bottom + 6;
+      if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 6);
+      pop.style.left = Math.max(8, left) + "px";
+      pop.style.top = top + "px";
+    }
+
+    function showShot(cell) {
+      const src = cell.dataset.probeShot;
+      if (!src) return;
+      clearTimeout(hideTimer);
+      // The same host has the preview on several cells; moving between them
+      // shouldn't reload the picture it already shows.
+      if (!pop.hidden && popImg.getAttribute("src") === src) {
+        place(cell);
+        return;
+      }
+      popImg.onerror = () => {
+        pop.hidden = true;
+        popImg.removeAttribute("src");
+      };
+      popImg.src = src;
+      pop.hidden = false;
+      place(cell);
+    }
+
+    function hideShot() {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        pop.hidden = true;
+        popImg.removeAttribute("src");
+      }, 140);
+    }
+
+    if (canPreview) {
+      document.addEventListener("mouseover", (e) => {
+        const cell = e.target.closest("[data-probe-shot]");
+        if (cell) showShot(cell);
+      });
+      document.addEventListener("mouseout", (e) => {
+        const cell = e.target.closest("[data-probe-shot]");
+        if (cell && !cell.contains(e.relatedTarget)) hideShot();
+      });
+      pop.addEventListener("mouseenter", () => clearTimeout(hideTimer));
+      pop.addEventListener("mouseleave", hideShot);
+    }
+
+    // Zoom the open screenshot in and out; the stage scrolls when it no
+    // longer fits, and "Fit" goes back to the whole page.
+    function applyZoom() {
+      if (!viewport || !slidesImg) return;
+      if (zoom <= 1) {
+        slidesImg.classList.remove("zoomed");
+        slidesImg.style.width = "";
+        viewport.classList.remove("zoomed");
+        if (zoomReset) zoomReset.textContent = "Fit";
+        return;
+      }
+      if (!slidesImg.naturalWidth) return; // the load handler applies it
+      slidesImg.classList.add("zoomed");
+      slidesImg.style.width = Math.round(slidesImg.naturalWidth * zoom) + "px";
+      viewport.classList.add("zoomed");
+      if (zoomReset) zoomReset.textContent = Math.round(zoom * 100) + "%";
+    }
+
+    function stepZoom(dir) {
+      let i = ZOOM_STEPS.findIndex((z) => z >= zoom - 0.01);
+      if (i < 0) i = ZOOM_STEPS.length - 1;
+      zoom = ZOOM_STEPS[Math.max(0, Math.min(ZOOM_STEPS.length - 1, i + dir))];
+      applyZoom();
+    }
+
+    function resetZoom() {
+      zoom = 1;
+      applyZoom();
+    }
+
+    if (canSlides) {
+      if (zoomIn) zoomIn.addEventListener("click", () => stepZoom(1));
+      if (zoomOut) zoomOut.addEventListener("click", () => stepZoom(-1));
+      if (zoomReset) zoomReset.addEventListener("click", resetZoom);
+      slidesImg.addEventListener("load", applyZoom);
+    }
+
+    function showAt(i) {
+      if (!shots.length || !canSlides) return;
+      at = (i + shots.length) % shots.length;
+      const shot = shots[at];
+      if (slidesImg.getAttribute("src") !== shot.src) {
+        slidesImg.src = shot.src;
+        slidesImg.alt = "Screenshot of " + shot.label;
+      }
+      if (slidesTitle) slidesTitle.textContent = shot.label;
+      if (slidesCount) slidesCount.textContent = at + 1 + " / " + shots.length;
+      applyZoom();
+      // Warm the neighbours so the arrows feel instant.
+      for (const d of [-1, 1]) {
+        const img = new Image();
+        img.src = shots[(at + d + shots.length) % shots.length].src;
+      }
+    }
+
+    // jobShots asks the server for every host of this run that has a
+    // screenshot, in the table's own filter and order, so ← and → walk the
+    // whole run instead of stopping at the current page. The Results page
+    // has no such list: there the arrows walk the rows on the page.
+    async function jobShots() {
+      const m = location.pathname.match(/^\/recon\/\d+/);
+      if (!m) return null;
+      const q = new URLSearchParams(location.search);
+      q.delete("hpage");
+      const key = q.toString();
+      if (everyShots && everyKey === key) return everyShots;
+      try {
+        const res = await fetch(m[0] + "/shots.json" + (key ? "?" + key : ""), {
+          headers: { Accept: "application/json" },
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!res.ok) return null;
+        const list = await res.json();
+        if (!Array.isArray(list) || !list.length) return null;
+        everyShots = list;
+        everyKey = key;
+        return list;
+      } catch {
+        return null;
+      }
+    }
+
+    // shotHost is the host a screenshot's label names, whatever scheme its
+    // row showed.
+    function shotHost(label) {
+      try {
+        return new URL(label).hostname.toLowerCase();
+      } catch {
+        return String(label || "").toLowerCase();
+      }
+    }
+
+    function openSlides(cell) {
+      if (!canSlides) return;
+      clearTimeout(hideTimer);
+      if (canPreview) {
+        pop.hidden = true;
+        popImg.removeAttribute("src");
+      }
+      // Every value in a row carries the row's shot, so one entry per
+      // screenshot (keeping the table's order), not one per cell.
+      shots = [];
+      const seen = new Set();
+      for (const c of document.querySelectorAll("[data-probe-shot]")) {
+        const src = c.dataset.probeShot;
+        if (!src || seen.has(src)) continue;
+        seen.add(src);
+        const row = c.closest("tr");
+        const host = row && row.querySelector(".probe-host");
+        shots.push({src, label: (host ? host.textContent : c.title || "").trim()});
+      }
+      if (slidesNote) slidesNote.textContent = "Use ← and → for the screenshots on this page · + and − to zoom · Esc to close";
+      resetZoom();
+      const first = shots.findIndex((s) => s.src === cell.dataset.probeShot);
+      showAt(first < 0 ? 0 : first);
+      if (!slides.open) slides.showModal();
+      // Swap the page's 100 for the run's whole list once it arrives, staying
+      // on the screenshot that is open (the user may have arrowed already).
+      jobShots().then((list) => {
+        if (!list || !slides.open) return;
+        if (slidesNote) slidesNote.textContent = "Use ← and → for every screenshot of this run · + and − to zoom · Esc to close";
+        const current = shots[at];
+        const i = current ? list.findIndex((s) => s.src === current.src) : -1;
+        if (i >= 0) {
+          shots = list;
+          at = i;
+        } else if (current) {
+          // The same host under another scheme has its own row and its own
+          // address, but one capture: stay on the run's entry for that host
+          // instead of showing it twice.
+          const j = list.findIndex((s) => shotHost(s.label) === shotHost(current.label));
+          shots = list;
+          at = j < 0 ? 0 : j;
+        } else {
+          shots = list;
+          at = 0;
+        }
+        showAt(at);
+      });
+    }
+
+    if (canSlides) {
+      if (slidesPrev) slidesPrev.addEventListener("click", () => showAt(at - 1));
+      if (slidesNext) slidesNext.addEventListener("click", () => showAt(at + 1));
+      slides.addEventListener("close", () => {
+        slidesImg.removeAttribute("src");
+        resetZoom();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (!slides.open) return;
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          showAt(at + 1);
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          showAt(at - 1);
+        } else if (e.key === "+" || e.key === "=") {
+          e.preventDefault();
+          stepZoom(1);
+        } else if (e.key === "-" || e.key === "_") {
+          e.preventDefault();
+          stepZoom(-1);
+        } else if (e.key === "0") {
+          e.preventDefault();
+          resetZoom();
+        }
+      });
+    }
+
+    document.addEventListener("click", async (e) => {
+      const shot = e.target.closest("[data-probe-shot]");
+      if (shot && canSlides) {
+        e.preventDefault();
+        openSlides(shot);
+        return;
+      }
+      const a = e.target.closest("a[data-probe-response]");
+      if (a && canResponse) {
+        e.preventDefault();
+        const label = a.textContent.trim();
+        const url = a.dataset.probeResponse;
+        dlgTitle.textContent = label;
+        dlgBody.textContent = "Loading…";
+        // Copy, save and open all point at this host's response.
+        if (dlgCopy) dlgCopy.dataset.copyUrl = url;
+        if (dlgDownload) {
+          dlgDownload.href = url;
+          dlgDownload.download = label.replace(/[^a-z0-9._-]+/gi, "_") + ".txt";
+        }
+        if (dlgOpen) dlgOpen.href = url;
+        if (!dlg.open) dlg.showModal();
+        try {
+          const res = await fetch(url, {
+            headers: { Accept: "text/plain" },
+            credentials: "same-origin",
+            cache: "no-store",
+          });
+          dlgBody.textContent = res.ok ? await res.text() : "The response couldn't be read (" + res.status + ").";
+        } catch {
+          dlgBody.textContent = "The response couldn't be read.";
+        }
+        return;
+      }
+      if (canResponse && e.target === dlg) dlg.close();
+      if (canSlides && e.target === slides) slides.close();
+    });
+  }
+
+  // Results: "Subdomain" and "HTTP probe" are two views of one panel, chosen
+  // by the tabs in its header. A probe search reopens the page on the probe
+  // view, so following a search result doesn't look like it did nothing.
+  function initTabs() {
+    const output = document.querySelector("[data-recon-output]");
+    if (!output) return;
+    const tabs = Array.from(output.querySelectorAll("[data-recon-tab]"));
+    if (tabs.length < 2) return;
+    const panes = new Map(
+      tabs.map((tab) => [tab.dataset.reconTab, document.getElementById(tab.getAttribute("aria-controls"))]),
+    );
+
+    function select(name, moveFocus) {
+      if (!panes.get(name)) return;
+      for (const tab of tabs) {
+        const on = tab.dataset.reconTab === name;
+        tab.setAttribute("aria-selected", on ? "true" : "false");
+        tab.tabIndex = on ? 0 : -1;
+        if (on && moveFocus) tab.focus();
+        const pane = panes.get(tab.dataset.reconTab);
+        if (pane) pane.hidden = !on;
+      }
+      const url = new URL(location.href);
+      if (name === "probe") url.searchParams.set("tab", "probe");
+      else url.searchParams.delete("tab");
+      history.replaceState(null, "", url);
+    }
+
+    const wanted = output.dataset.reconStart === "probe" || new URL(location.href).searchParams.get("tab") === "probe"
+      ? "probe"
+      : "subdomains";
+    select(wanted, false);
+
+    for (const tab of tabs) {
+      tab.addEventListener("click", () => select(tab.dataset.reconTab, false));
+      tab.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+        e.preventDefault();
+        const step = e.key === "ArrowRight" ? 1 : -1;
+        const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
+        select(next.dataset.reconTab, true);
+      });
+    }
+  }
+
+  // Long lists (subdomains, probed hosts, the program picker) start as the
+  // first few rows; one click on the arrow shows the rest of the page.
+  function initCollapse() {
+    const PREVIEW = 5;
+    for (const wrap of document.querySelectorAll("[data-recon-collapse]")) {
+      const table = wrap.querySelector("table");
+      const body = table && table.tBodies[0];
+      if (!body) continue;
+      const rows = Array.from(body.rows);
+      if (rows.length <= PREVIEW) continue;
+
+      let open = false;
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "button secondary small recon-more";
+
+      function render() {
+        more.setAttribute("aria-expanded", open ? "true" : "false");
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("class", "i");
+        const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+        use.setAttribute("href", "#i-chev");
+        svg.append(use);
+        more.replaceChildren(open ? "Show fewer" : "Show all " + rows.length, svg);
+      }
+
+      for (const row of rows.slice(PREVIEW)) row.hidden = true;
+      render();
+      more.addEventListener("click", () => {
+        open = !open;
+        for (const row of rows.slice(PREVIEW)) row.hidden = !open;
+        render();
+      });
+      wrap.after(more);
+    }
+  }
+})();

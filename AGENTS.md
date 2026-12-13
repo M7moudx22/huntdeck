@@ -125,6 +125,7 @@ internal/humanize/     money and durations as pages show them
 internal/fx/           exchange rates (European Central Bank) for earnings in US dollars
 internal/logging/      the slog setup, with secrets redacted
 internal/version/      the version stamped in at build time
+internal/recon/        subdomain recon rules: which targets subfinder takes, result and probe-line limits, dedupe
 internal/syncer/       poll orchestration + diff engine → changes
 internal/scheduler/    runs quick/full polls on their intervals
 internal/testcreds/     programs' test credentials: read, sealed at rest, asked for as a hacker would (claim, answer, request; API and a daily pass)
@@ -133,6 +134,7 @@ internal/reports/      your own reports: states, groups, earnings and Analytics,
 internal/notify/       notifications: Discord, Telegram, webhook; outbox with retries
 internal/seedfetch/    a new install's one download of the starter seed
 internal/web/          UI pages, REST/text API, host guard, templates/ and static/ (embedded)
+scripts/               host-side helpers (subfinder-worker.py: subfinder + httpx for recon)
 <package>/testdata/    sanitised fixtures only, next to the package that uses them
 ```
 

@@ -1,0 +1,143 @@
+{{define "topbar-title"}}{{with .Data}}<nav class="trail" aria-label="Back to"><a href="/recon">Recon</a><span class="sep">/</span><a href="/programs/{{.Job.Program.Platform}}/{{.Job.Program.Handle}}?tab=subdomains">{{.Job.Program.Name}}</a></nav>{{end}}{{end}}
+
+{{define "content"}}{{with .Data}}
+<div class="recon">
+<section class="panel recon-job">
+  <div class="panel-head">
+    <h2>{{if eq .Job.Kind "program"}}Whole program{{else}}{{.Job.Target}}{{end}}</h2>
+    <span class="chip recon-{{.Job.Status}}">{{.Job.Status}}</span>
+  </div>
+  <div class="recon-lede">{{template "pname" (plink .Job.Program)}}{{if eq .Job.Kind "program"}}: every in-scope domain{{else}}: one target{{end}} · {{num (len .Job.Targets)}} {{plural (len .Job.Targets) "domain" "domains"}} handed to subfinder.</div>
+  <dl class="recon-meta">
+    <dt>Queued</dt><dd title="{{datetime .Job.RequestedAt}}">{{ago .Job.RequestedAt}}</dd>
+    {{with .Job.StartedAt}}<dt>Started</dt><dd title="{{datetime .}}">{{ago .}}</dd>{{end}}
+    {{with .Job.FinishedAt}}<dt>Finished</dt><dd title="{{datetime .}}">{{ago .}}</dd>{{end}}
+    {{with .Job.Worker}}<dt>Worker</dt><dd class="mono">{{.}}</dd>{{end}}
+    <dt>Targets</dt><dd class="mono">{{join .Job.Targets ", "}}</dd>
+    {{with .Job.OutputPath}}<dt>Saved as</dt><dd class="mono">{{.}}</dd>{{end}}
+    {{with .Job.ProbePath}}<dt>HTTP probe</dt><dd class="mono">{{.}}</dd>{{end}}
+    {{with .Job.ProbeError}}<dt>Probe error</dt><dd class="muted">{{.}}</dd>{{end}}
+    <dt>Found for the program</dt><dd>{{num .ProgramFound}}</dd>
+  </dl>
+  {{with .Job.Error}}<p class="flash err" role="alert">{{.}}</p>{{end}}
+  <div class="recon-actions">
+    {{if or (eq .Job.Status "queued") (eq .Job.Status "running")}}<form method="post" action="/recon/{{.Job.ID}}/cancel"><button type="submit" class="button secondary small"><svg class="i"><use href="#i-ban"/></svg>Cancel</button></form>{{end}}
+    {{if .Total}}<a class="button secondary small" href="{{.DownloadURL}}"><svg class="i"><use href="#i-download"/></svg>Download .txt</a>{{end}}
+    <a class="button secondary small" href="/programs/{{.Job.Program.Platform}}/{{.Job.Program.Handle}}?tab=subdomains">All subdomains of the program</a>
+  </div>
+</section>
+
+<section class="panel recon-output" id="results"{{if or (eq .Job.Status "queued") (eq .Job.Status "running")}} data-recon-live="{{.Job.ID}}"{{end}} data-recon-output="{{.Job.ID}}" data-recon-start="{{if or .ProbeQuery .RespQuery}}probe{{else}}subdomains{{end}}">
+  <div class="panel-head"><h2>Results</h2>
+    <div class="recon-tabs" role="tablist" aria-label="Results view">
+      <button type="button" role="tab" id="tab-subdomains" aria-controls="subdomains" aria-selected="true" data-recon-tab="subdomains">Subdomain <span class="count">{{num .Total}}</span></button>
+      {{if or .Job.ProbePath .Job.ProbeError .ProbeTotal}}<button type="button" role="tab" id="tab-probe" aria-controls="probe" aria-selected="false" tabindex="-1" data-recon-tab="probe">HTTP probe <span class="count">{{num .ProbeTotal}}</span></button>{{end}}
+    </div>
+  </div>
+  <div class="recon-pane" id="subdomains" role="tabpanel" aria-labelledby="tab-subdomains">
+    <p class="recon-summary">{{num .Total}} {{plural .Total "subdomain" "subdomains"}}{{if .Query}} matching “{{.Query}}”{{end}}</p>
+  <form class="recon-search" method="get" action="/recon/{{.Job.ID}}" role="search">
+    <label class="search sm"><svg class="i"><use href="#i-search"/></svg>
+      <input type="search" name="q" value="{{.Query}}" placeholder="Filter subdomains" aria-label="Filter subdomains" autocomplete="off" spellcheck="false"></label>
+    <button type="submit" class="button secondary small">Filter</button>
+    {{if .Query}}<a class="link small" href="/recon/{{.Job.ID}}">Clear</a>{{end}}
+  </form>
+  {{if .Results}}
+  <div class="table-wrap" data-recon-collapse>
+  <table class="fixed recon-results">
+    <thead><tr><th>Subdomain</th><th>First seen</th></tr></thead>
+    <tbody>{{range .Results}}<tr><td class="mono">{{.Subdomain}}</td><td class="nowrap" title="{{datetime .FirstSeenAt}}">{{ago .FirstSeenAt}}</td></tr>{{end}}</tbody>
+  </table>
+  </div>
+  {{template "pager" .Pager}}
+  {{else if .Pager.Beyond}}{{template "past-end" .Pager}}
+  {{else if eq .Job.Status "queued"}}<div class="empty-state small">Waiting for a worker to take the job.</div>
+  {{else if eq .Job.Status "running"}}<div class="empty-state small">The worker is running subfinder now. This page updates when the job finishes.</div>
+  {{else if eq .Job.Status "failed"}}<div class="empty-state small">The run failed; the reason is above.</div>
+  {{else}}<div class="empty-state small">This run found no subdomains.</div>{{end}}
+  </div>
+
+  {{if or .Job.ProbePath .Job.ProbeError .ProbeTotal}}
+  <div class="recon-pane recon-probe" id="probe" role="tabpanel" aria-labelledby="tab-probe" hidden>
+    <p class="recon-summary">{{num .ProbeTotal}} {{plural .ProbeTotal "host" "hosts"}} {{if .RespQuery}}whose response matches “{{.RespQuery}}”{{else}}answered{{end}}{{if .ProbeQuery}} and matching “{{.ProbeQuery}}”{{end}}</p>
+  {{with .Job.ProbeError}}<p class="flash err" role="alert">The probe didn't finish: {{.}}</p>{{end}}
+  {{if .Job.ProbeCount}}
+  <form class="recon-search" method="get" action="/recon/{{.Job.ID}}" role="search">
+    {{with .RespQuery}}<input type="hidden" name="rq" value="{{.}}">{{end}}
+    {{if .ProbeRegex}}<input type="hidden" name="regex" value="1">{{end}}
+    <input type="hidden" name="sort" value="{{.SortKey}}">
+    <input type="hidden" name="dir" value="{{.SortDir}}">
+    <label class="search sm"><svg class="i"><use href="#i-search"/></svg>
+      <input type="search" name="hq" value="{{.ProbeQuery}}" placeholder="Filter hosts, titles, IPs, technologies" aria-label="Filter probed hosts" autocomplete="off" spellcheck="false"></label>
+    <button type="submit" class="button secondary small">Filter</button>
+    {{if .ProbeQuery}}<a class="link small" href="{{.WithoutHostQuery}}">Clear</a>{{end}}
+  </form>
+  {{if .ProbeSearchable}}
+  <form class="recon-search" method="get" action="/recon/{{.Job.ID}}" role="search">
+    {{with .ProbeQuery}}<input type="hidden" name="hq" value="{{.}}">{{end}}
+    <input type="hidden" name="sort" value="{{.SortKey}}">
+    <input type="hidden" name="dir" value="{{.SortDir}}">
+    <label class="search sm"><svg class="i"><use href="#i-search"/></svg>
+      <input type="search" name="rq" value="{{.RespQuery}}" placeholder="Search stored responses (words or regex)" aria-label="Search inside stored responses" autocomplete="off" spellcheck="false"></label>
+    <label class="check"><input type="checkbox" name="regex" value="1"{{if .ProbeRegex}} checked{{end}}> Regex</label>
+    <button type="submit" class="button secondary small">Search responses</button>
+    {{if .RespQuery}}<a class="link small" href="{{.WithoutResponseQuery}}">Clear</a>{{end}}
+  </form>
+  {{end}}
+  {{with .RespError}}<p class="flash err" role="alert">{{.}}</p>{{end}}
+  {{if .RespTruncated}}<p class="muted small recon-note">Searched the first 5,000 responses or 64 MiB; narrow the host filter to search the rest.</p>{{end}}
+  {{if .ProbeTotalAll}}
+  <div class="recon-search recon-chips">
+    <span class="recon-filters">
+      <a class="fchip{{if eq .ProbeClass ""}} on{{end}}" href="{{.ProbeFilterURL "class" ""}}">All <span class="muted">{{num .ProbeTotalAll}}</span></a>
+      {{range .ClassChips}}<a class="fchip{{if .On}} on{{end}}" href="{{$.Data.ProbeFilterURL "class" .Key}}">{{.Label}} <span class="muted">{{num .Count}}</span></a>{{end}}
+      <a class="fchip{{if .CapturedOnly}} on{{end}}" href="{{if .CapturedOnly}}{{.ProbeFilterURL "captured" ""}}{{else}}{{.ProbeFilterURL "captured" "1"}}{{end}}">Captured <span class="muted">{{num .CapturedCount}}</span></a>
+    </span>
+  </div>
+  {{end}}
+  {{if .ProbeLines}}
+  <div class="table-wrap" data-recon-collapse>
+  <table class="fixed recon-probes">
+    <thead><tr>
+      <th aria-sort="{{.SortAria "host"}}"><a href="{{.SortURL "host"}}">Host{{.SortMark "host"}}</a></th>
+      <th class="probe-port" aria-sort="{{.SortAria "port"}}"><a href="{{.SortURL "port"}}">Port{{.SortMark "port"}}</a></th>
+      <th class="probe-status" aria-sort="{{.SortAria "status"}}"><a href="{{.SortURL "status"}}">Status{{.SortMark "status"}}</a></th>
+      <th aria-sort="{{.SortAria "title"}}"><a href="{{.SortURL "title"}}">Title{{.SortMark "title"}}</a></th>
+      <th class="probe-tech" aria-sort="{{.SortAria "tech"}}"><a href="{{.SortURL "tech"}}">Tech{{.SortMark "tech"}}</a></th>
+      <th class="probe-len" aria-sort="{{.SortAria "length"}}"><a href="{{.SortURL "length"}}">Length{{.SortMark "length"}}</a></th>
+      <th class="probe-server" aria-sort="{{.SortAria "server"}}"><a href="{{.SortURL "server"}}">Server{{.SortMark "server"}}</a></th>
+      <th class="probe-cname" aria-sort="{{.SortAria "cname"}}"><a href="{{.SortURL "cname"}}">CNAME{{.SortMark "cname"}}</a></th>
+      <th class="probe-ip" aria-sort="{{.SortAria "ip"}}"><a href="{{.SortURL "ip"}}">IP{{.SortMark "ip"}}</a></th>
+    </tr></thead>
+    <tbody>{{range .ProbeLines}}<tr>
+      <td class="mono probe-host">{{if .RespURL}}<a class="probe-open" href="{{.RespURL}}" target="_blank" rel="noopener" data-probe-response="{{.RespURL}}" title="Show the response httpx stored for this host">{{.URL}}</a>{{else}}{{.URL}}{{end}} <a class="icon-btn probe-visit" href="{{.URL}}" target="_blank" rel="noopener" title="Open {{.URL}} in a new tab"><svg class="i"><use href="#i-external"/></svg></a><button type="button" class="icon-btn probe-visit" data-copy-text="{{.URL}}" title="Copy {{.URL}}"><svg class="i"><use href="#i-copy"/></svg></button></td>
+      <td class="probe-port">{{if .Port}}<span class="probe-shot"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}} title="{{.URL}}">{{.Port}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+      <td{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}>{{if .Status}}<span class="chip recon-http-{{.Class}}"{{with .Location}} title="Redirects to {{.}}"{{end}}>{{.Status}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="probe-title"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}>{{if .Title}}<span title="{{.Title}}">{{.Title}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="probe-tech"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}>{{if .Tech}}<span title="{{.Tech}}">{{.Tech}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="num probe-len"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}>{{if .Length}}{{.Length}}{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="mono probe-server"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}>{{if .Server}}<span title="{{.Server}}">{{.Server}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="mono probe-cname"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}{{with .CNAME}} title="{{.}}"{{end}}>{{if .CNAME}}{{.CNAME}}{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="mono probe-ip"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}>{{if .IP}}<span title="{{.IP}}">{{.IP}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  </div>
+  {{template "pager" .ProbePager}}
+  {{else if .ProbePager.Beyond}}{{template "past-end" .ProbePager}}
+  {{else if .RespError}}{{else if .RespQuery}}<div class="empty-state small">No stored response matches “{{.RespQuery}}”.</div>
+  {{else if .ProbeQuery}}<div class="empty-state small">No probed host matches.</div>
+  {{else}}<div class="empty-state small">The probe didn't print a line to show.</div>{{end}}
+  {{else if .Job.ProbeError}}<div class="empty-state small">The probe failed before it printed anything.</div>
+  {{else}}<div class="empty-state small">The probe saved its file but didn't print a line to show. Runs made before this page showed probe results look like this: run the enumeration again to fill them in.</div>{{end}}
+  <div class="recon-actions">
+    {{with .Job.ProbePath}}<span class="muted small mono">Saved as {{.}}</span>{{end}}
+    {{if .Job.ProbeCount}}<a class="button secondary small" href="{{.ProbeDownloadURL}}"><svg class="i"><use href="#i-download"/></svg>Download .txt</a>{{end}}
+  </div>
+  </div>
+  {{end}}
+</section>
+{{template "probe-viewer" .}}
+{{end}}
+</div>
+<script src="{{static "recon.js"}}" defer></script>
+{{end}}

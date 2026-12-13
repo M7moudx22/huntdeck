@@ -60,6 +60,65 @@ type apiStatusRun struct {
 	Error        string     `json:"error,omitempty"`
 }
 
+// Recon (internal/web/api_recon.go): subfinder jobs the dashboard queues
+// and the worker on the user's own machine runs.
+type apiReconJobListJSON struct {
+	Total int           `json:"total"`
+	Jobs  []apiReconJob `json:"jobs"`
+}
+
+// apiReconJob is one enumeration: a whole program or one chosen target.
+type apiReconJob struct {
+	ID          int64         `json:"id"`
+	Program     apiProgramRef `json:"program"`
+	Kind        string        `json:"kind"`                  // program or target
+	Target      string        `json:"target,omitempty"`      // the chosen target for a target job
+	TargetKind  string        `json:"target_kind,omitempty"` // domain, url, root or wildcard
+	Targets     []string      `json:"targets"`               // the domains subfinder takes
+	Status      string        `json:"status"`                // queued, running, done, failed or canceled
+	Results     int           `json:"results"`
+	ProbeCount  int           `json:"probe_count,omitempty"` // httpx output lines the probe returned
+	OutputPath  string        `json:"output_path,omitempty"` // where the worker saved its file
+	ProbePath   string        `json:"probe_path,omitempty"`  // where httpx saved the run's HTTP probe
+	ProbeError  string        `json:"probe_error,omitempty"` // why the HTTP probe failed, if it did
+	Error       string        `json:"error,omitempty"`
+	Worker      string        `json:"worker,omitempty"`
+	RequestedAt time.Time     `json:"requested_at"`
+	StartedAt   *time.Time    `json:"started_at,omitempty"`
+	FinishedAt  *time.Time    `json:"finished_at,omitempty"`
+}
+
+// apiReconCreatedJSON is a queue request's answer: how many jobs were
+// made, and how many programs were skipped (no targets, paused, or the
+// same job already queued).
+type apiReconCreatedJSON struct {
+	Created int `json:"created"`
+	Skipped int `json:"skipped"`
+}
+
+// apiReconClaimJSON is a worker's claim: a job, or null when the queue is
+// empty.
+type apiReconClaimJSON struct {
+	Job *apiReconJob `json:"job"`
+}
+
+// apiReconWorkerListJSON is the workers on the user's machines.
+type apiReconWorkerListJSON struct {
+	Online  bool             `json:"online"`
+	Workers []apiReconWorker `json:"workers"`
+}
+
+// apiReconWorker is one subfinder worker: its last heartbeat and where it
+// writes.
+type apiReconWorker struct {
+	Name       string    `json:"name"`
+	Version    string    `json:"version,omitempty"`
+	OutputDir  string    `json:"output_dir,omitempty"`
+	Subfinder  string    `json:"subfinder,omitempty"`
+	CurrentJob *int64    `json:"current_job,omitempty"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+}
+
 type apiProgramListJSON struct {
 	Total    int              `json:"total"`
 	Programs []apiProgramItem `json:"programs"`

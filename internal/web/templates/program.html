@@ -8,6 +8,7 @@
 {{template "program-tabs" $}}
 {{with .Data}}
 {{if eq .Tab "scope"}}{{template "program-scope" $}}
+{{else if eq .Tab "subdomains"}}{{template "program-subdomains" $}}
 {{else if eq .Tab "credentials"}}{{template "program-credentials" $}}
 {{else if eq .Tab "policy"}}{{template "program-policy" $}}
 {{else if eq .Tab "stats"}}{{template "program-stats" $}}

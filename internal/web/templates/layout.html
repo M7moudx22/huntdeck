@@ -102,6 +102,8 @@
       <a class="sub" href="/email/stats"{{if eq .Nav "emailstats"}} aria-current="page"{{end}} title="HuntMail's numbers and your blocks"><svg class="i"><use href="#i-sliders"/></svg><span class="label">HuntMail</span></a>
       <a href="/stats"{{if eq .Nav "stats"}} aria-current="page"{{end}}><svg class="i"><use href="#i-chart"/></svg><span class="label">Stats</span></a>
       <a href="/targets"{{if eq .Nav "targets"}} aria-current="page"{{end}}><svg class="i"><use href="#i-target"/></svg><span class="label">Targets</span></a>
+      {{if not readOnly}}<a href="/recon"{{if eq .Nav "recon"}} aria-current="page"{{end}} title="Subdomain reconnaissance with subfinder, run by a worker on your machine"><svg class="i"><use href="#i-search"/></svg><span class="label">Recon</span></a>
+      <a class="sub" href="/results"{{if eq .Nav "results"}} aria-current="page"{{end}} title="Every subdomain and probed host found, across programs"><svg class="i"><use href="#i-list"/></svg><span class="label">Results</span></a>{{end}}
       <a href="/changes"{{if eq .Nav "changes"}} aria-current="page"{{end}}><svg class="i"><use href="#i-activity"/></svg><span class="label">Changes</span></a>
       <a href="/disclosed"{{if eq .Nav "disclosed"}} aria-current="page"{{end}}><svg class="i"><use href="#i-file"/></svg><span class="label">Disclosed</span></a>
       <a class="sub" href="/paid"{{if eq .Nav "paid"}} aria-current="page"{{end}} title="Every bounty paid, disclosed or not"><svg class="i"><use href="#i-coin"/></svg><span class="label">Paid</span></a>

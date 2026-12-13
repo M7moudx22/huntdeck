@@ -99,6 +99,18 @@ type Deps struct {
 	// AllowedHosts are extra hostnames HuntDeck may be reached by (IPs and
 	// localhost always work); see guard.go.
 	AllowedHosts []string
+	// ReconFiles is where the subfinder worker's output directory is
+	// mounted (HUNTDECK_RECON_FILES): a run's page serves the screenshots
+	// and responses under it. Empty: those files aren't served.
+	ReconFiles string
+	// ReconRescan is how often WarmRecon queues a whole-program run for a
+	// program that has been scanned before and whose last run is older
+	// (HUNTDECK_RECON_RESCAN); 0 leaves the queue to the user.
+	ReconRescan time.Duration
+	// ReconKeep is how many runs per program the jobs list and a program's
+	// runs keep (HUNTDECK_KEEP_RUNS); the worker's files use the same
+	// setting in its own environment. 0 keeps every run.
+	ReconKeep int
 	// ReadOnly serves a read-only copy, such as a demo (readonly.go).
 	ReadOnly bool
 	// DemoSeed exports seeds for a demo copy (demoseed.go); nil where it can't.
@@ -240,6 +252,19 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /stats", s.stats)
 	mux.HandleFunc("GET /stats/{platform}", s.statsPlatform)
 	mux.HandleFunc("GET /targets", s.targets)
+	mux.HandleFunc("GET /recon", s.recon)
+	mux.HandleFunc("GET /results", s.results)
+	mux.HandleFunc("POST /recon/start", s.reconStart)
+	mux.HandleFunc("POST /recon/workers/{name}/forget", s.reconForgetWorker)
+	mux.HandleFunc("GET /recon/{id}", s.reconJob)
+	mux.HandleFunc("GET /recon/{id}/results.txt", s.reconDownload)
+	mux.HandleFunc("GET /recon/{id}/probe.txt", s.reconProbeDownload)
+	mux.HandleFunc("GET /recon/{id}/probe/{seq}/shot", s.reconProbeShot)
+	mux.HandleFunc("GET /recon/{id}/probe/{seq}/response", s.reconProbeResponse)
+	mux.HandleFunc("GET /recon/{id}/shots.json", s.reconShotList)
+	mux.HandleFunc("POST /recon/{id}/cancel", s.reconCancel)
+	mux.HandleFunc("POST /recon/{id}/again", s.reconAgain)
+	mux.HandleFunc("GET /programs/{platform}/{handle}/subdomains.txt", s.programSubdomains)
 	mux.HandleFunc("GET /changes", s.changes)
 	mux.HandleFunc("GET /changes.atom", s.changesFeed)
 	mux.HandleFunc("GET /programs/{platform}/{handle}/changes.atom", s.programChangesFeed)
@@ -345,6 +370,16 @@ func (s *server) apiRoutes() []apiRoute {
 		{"GET /api/v1/programs/{platform}/{handle}/credentials", s.apiTestCredentials},
 		{"POST /api/v1/programs/{platform}/{handle}/credentials/claim", s.apiClaimTestCredentials},
 		{"GET /api/v1/targets", s.apiTargets},
+		{"GET /api/v1/results", s.apiResults},
+		{"GET /api/v1/results_httprobe", s.apiResultsProbe},
+		{"POST /api/v1/recon/jobs", s.apiReconCreate},
+		{"GET /api/v1/recon/jobs", s.apiReconJobs},
+		{"GET /api/v1/recon/jobs/{id}", s.apiReconJob},
+		{"POST /api/v1/recon/jobs/claim", s.apiReconClaim},
+		{"POST /api/v1/recon/jobs/{id}/complete", s.apiReconComplete},
+		{"POST /api/v1/recon/jobs/{id}/fail", s.apiReconFail},
+		{"POST /api/v1/recon/worker", s.apiReconHeartbeat},
+		{"GET /api/v1/recon/worker", s.apiReconWorkers},
 		{"GET /api/v1/match", s.conditional(s.apiMatch)},
 		{"POST /api/v1/match", s.apiMatchMany},
 		{"GET /api/v1/changes", s.apiChanges},
@@ -583,46 +618,56 @@ func (s *server) serverError(w http.ResponseWriter, r *http.Request, err error) 
 
 // Flash messages are looked up by fixed keys so a URL can't inject text.
 var flashMessages = map[string]string{
-	"program-saved":      "Saved.",
-	"program-removed":    "Program removed. Its history stays: choose Status › Removed to see it.",
-	"poll-started":       "Poll started. Refresh in a minute to see the results.",
-	"settings-saved":     "Saved. The new schedule applies now; no restart needed.",
-	"settings-reset":     "Back to the defaults from your environment.",
-	"websync-saved":      "Browser sync saved. The new schedule applies now.",
-	"websync-reset":      "Browser sync back to the default: on, once a day.",
-	"seed-exported":      "Demo seed exported to the data directory.",
-	"seed-daily-on":      "A demo seed will be exported every 12 hours.",
-	"seed-daily-off":     "Regular demo seed export turned off.",
-	"huntscore-saved":    "HuntScore weighting saved and every program rescored.",
-	"reports-saved":      "Saved: Reports use it from now on.",
-	"timezone-saved":     "Time zone saved. Dates and times now show in it.",
-	"channel-saved":      "Channel saved.",
-	"channel-deleted":    "Channel deleted.",
-	"test-sent":          "Test message sent. Check the channel.",
-	"address-saved":      "Address saved. Messages link here from now on.",
-	"invite-accepted":    "Invitation accepted. HuntDeck is refreshing that program now: its scope and stats show in a minute or two.",
-	"accounts-saved":     "Saved, encrypted. HuntDeck restarts to use it, and a platform with new credentials is polled straight after, so its sign-in shows.",
-	"accounts-reset":     "Back to the values in your environment (.env). HuntDeck restarts to use them.",
-	"huntmail-set-up":    "HuntMail is set up, and its address and API key are saved here, encrypted. HuntDeck restarts to use them.",
-	"accounts-unchanged": "Nothing changed, so nothing was saved.",
-	"report-saved":       "Report saved.",
-	"report-reset":       "The platform's values come back with the next sync.",
-	"report-deleted":     "Report deleted.",
-	"invite-accepting":   "Accepting: the platform is slow to answer (it may be signing in). Refresh in a minute; the program refreshes once it's accepted.",
+	"program-saved":          "Saved.",
+	"program-removed":        "Program removed. Its history stays: choose Status › Removed to see it.",
+	"poll-started":           "Poll started. Refresh in a minute to see the results.",
+	"settings-saved":         "Saved. The new schedule applies now; no restart needed.",
+	"settings-reset":         "Back to the defaults from your environment.",
+	"websync-saved":          "Browser sync saved. The new schedule applies now.",
+	"websync-reset":          "Browser sync back to the default: on, once a day.",
+	"seed-exported":          "Demo seed exported to the data directory.",
+	"seed-daily-on":          "A demo seed will be exported every 12 hours.",
+	"seed-daily-off":         "Regular demo seed export turned off.",
+	"huntscore-saved":        "HuntScore weighting saved and every program rescored.",
+	"reports-saved":          "Saved: Reports use it from now on.",
+	"timezone-saved":         "Time zone saved. Dates and times now show in it.",
+	"channel-saved":          "Channel saved.",
+	"channel-deleted":        "Channel deleted.",
+	"test-sent":              "Test message sent. Check the channel.",
+	"address-saved":          "Address saved. Messages link here from now on.",
+	"invite-accepted":        "Invitation accepted. HuntDeck is refreshing that program now: its scope and stats show in a minute or two.",
+	"accounts-saved":         "Saved, encrypted. HuntDeck restarts to use it, and a platform with new credentials is polled straight after, so its sign-in shows.",
+	"accounts-reset":         "Back to the values in your environment (.env). HuntDeck restarts to use them.",
+	"huntmail-set-up":        "HuntMail is set up, and its address and API key are saved here, encrypted. HuntDeck restarts to use them.",
+	"accounts-unchanged":     "Nothing changed, so nothing was saved.",
+	"report-saved":           "Report saved.",
+	"report-reset":           "The platform's values come back with the next sync.",
+	"report-deleted":         "Report deleted.",
+	"invite-accepting":       "Accepting: the platform is slow to answer (it may be signing in). Refresh in a minute; the program refreshes once it's accepted.",
+	"recon-queued":           "Enumeration queued. A worker picks it up as soon as it checks in (usually seconds); this page updates itself.",
+	"recon-canceled":         "Run canceled.",
+	"recon-worker-forgotten": "Worker forgotten. If it checks in again under that name, it's listed again.",
 }
 
 var flashErrors = map[string]string{ //nolint:gosec // flash message keys, not credentials
-	"poll-running":    "A poll of that platform is already running.",
-	"seed-failed":     "The demo seed couldn't be exported or saved; the log says why.",
-	"poll-unknown":    "That platform isn't configured.",
-	"poll-disabled":   "Polling isn't available in this process.",
-	"poll-off":        "That platform is disabled. Enable it below to poll it.",
-	"invite-none":     "That program has no pending invitation (already accepted?).",
-	"invite-cannot":   "That platform's invitations can't be accepted from HuntDeck yet: accept it on the platform.",
-	"invite-off":      "That platform is disabled in Settings: enable it to accept its invitations.",
-	"invite-failed":   "The platform didn't accept the invitation. The details are in the server log.",
-	"browser-none":    "There's no login browser: no platform logs in to its website.",
-	"browser-unknown": "That platform doesn't log in with the browser.",
-	"browser-failed":  "The browser didn't open. The details are in the server log.",
-	"browser-busy":    "A login is running in the browser just now: close it once that's done.",
+	"poll-running":        "A poll of that platform is already running.",
+	"seed-failed":         "The demo seed couldn't be exported or saved; the log says why.",
+	"poll-unknown":        "That platform isn't configured.",
+	"poll-disabled":       "Polling isn't available in this process.",
+	"poll-off":            "That platform is disabled. Enable it below to poll it.",
+	"invite-none":         "That program has no pending invitation (already accepted?).",
+	"invite-cannot":       "That platform's invitations can't be accepted from HuntDeck yet: accept it on the platform.",
+	"invite-off":          "That platform is disabled in Settings: enable it to accept its invitations.",
+	"invite-failed":       "The platform didn't accept the invitation. The details are in the server log.",
+	"browser-none":        "There's no login browser: no platform logs in to its website.",
+	"browser-unknown":     "That platform doesn't log in with the browser.",
+	"browser-failed":      "The browser didn't open. The details are in the server log.",
+	"browser-busy":        "A login is running in the browser just now: close it once that's done.",
+	"recon-program":       "Pick at least one program to enumerate.",
+	"recon-none":          "Nothing to enumerate: the program has no in-scope domains, or that target isn't one of them.",
+	"recon-active":        "That program already has a run queued or running.",
+	"recon-failed":        "The run couldn't be queued. The server log says why.",
+	"recon-not-running":   "That run isn't queued or running any more.",
+	"recon-worker-online": "That worker is online. Stop it first (systemctl --user stop huntdeck-subfinder), then forget it.",
+	"recon-worker-gone":   "That worker is already gone. Refresh the page to see the current list.",
 }

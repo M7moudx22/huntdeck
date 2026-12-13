@@ -168,7 +168,10 @@ document.addEventListener("change", (e) => {
   const box = e.target;
   const list = box.closest("section, form");
   if (!list || !(box.matches("input.pick") || box.matches("[data-select-all]"))) return;
-  const picks = [...list.querySelectorAll("input.pick")].filter(shown);
+  // A collapsed list hides its extra rows (the jobs table's Show all), and
+  // those still count: "select all" means every program on the page, not
+  // only the five in view.
+  const picks = [...list.querySelectorAll("input.pick")];
   if (box.matches("[data-select-all]")) for (const p of picks) p.checked = box.checked;
   const n = picks.filter((p) => p.checked).length;
   const bar = list.querySelector("[data-selbar]");
@@ -183,9 +186,10 @@ document.addEventListener("change", (e) => {
   }
 });
 
-// Forms with data-confirm ask first.
+// Forms with data-confirm ask first; a submit button can carry its own,
+// for one action in a form whose other buttons shouldn't ask.
 document.addEventListener("submit", (e) => {
-  const msg = e.target.dataset.confirm;
+  const msg = e.target.dataset.confirm || (e.submitter && e.submitter.dataset.confirm);
   if (msg && !window.confirm(msg)) e.preventDefault();
 });
 

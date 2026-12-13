@@ -1,0 +1,734 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mdpsec/huntdeck/internal/store"
+)
+
+// doJSON sends a JSON body, as the worker does.
+func doJSON(t *testing.T, e *testEnv, method, path string, body any) (*http.Response, string) {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, e.srv.URL+path, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	res, err := e.client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	b, _ := io.ReadAll(res.Body)
+	return res, string(b)
+}
+
+// A program's Subdomains button queues its whole in-scope scope; the worker
+// claims it, uploads results, and the dashboard shows them.
+func TestReconProgramFlow(t *testing.T) {
+	t.Parallel()
+	reconFiles := t.TempDir()
+	shot := filepath.Join(reconFiles, "fake", "acme", "output", "screenshot", "www.acme.example", "x_1.png")
+	if err := os.MkdirAll(filepath.Dir(shot), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shot, []byte("\x89PNG\r\n\x1a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The page only offers a response it can actually serve, so the file the
+	// worker recorded has to be there.
+	stored := filepath.Join(reconFiles, "fake", "acme", "output", "response", "www.acme.example", "x_1.txt")
+	if err := os.MkdirAll(filepath.Dir(stored), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stored, []byte("HTTP/1.1 200 OK\n\nhello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := newTestEnv(t, func(d *Deps) { d.ReconFiles = reconFiles })
+	c := e.client()
+
+	// The page offers the worker setup and the program's tab.
+	_, body := e.do(c, http.MethodGet, "/recon", nil, nil)
+	for _, want := range []string{"Subfinder worker", "No worker is checking in", "scripts/subfinder-worker.py", "Acme Corp", "data-recon-collapse"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Recon page lacks %q", want)
+		}
+	}
+	_, body = e.do(c, http.MethodGet, "/programs/fake/acme?tab=subdomains", nil, nil)
+	for _, want := range []string{"Run full program", "Nothing found yet", "worker offline"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Subdomains tab lacks %q", want)
+		}
+	}
+
+	res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{
+		"program": {"fake/acme"}, "next": {"/recon"}}, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?msg=recon-queued" {
+		t.Fatalf("queue = %d, %q", res.StatusCode, res.Header.Get("Location"))
+	}
+
+	// A second click doesn't queue a duplicate while the first waits.
+	res, _ = e.do(c, http.MethodPost, "/recon/start", url.Values{"program": {"fake/acme"}}, nil)
+	if got := res.Header.Get("Location"); got != "/recon?err=recon-active" {
+		t.Fatalf("second queue = %q; want the active-job message", got)
+	}
+
+	// The worker checks in, claims, and uploads.
+	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/worker", apiReconHeartbeatJSON{
+		Name: "wsl", Version: "1", OutputDir: "/home/hunter/huntdeck-subdomains", Subfinder: "/usr/local/bin/subfinder"})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("heartbeat = %d: %s", res.StatusCode, body)
+	}
+	res, body = doJSON(t, e, http.MethodGet, "/api/v1/recon/worker", nil)
+	var workers apiReconWorkerListJSON
+	if err := json.Unmarshal([]byte(body), &workers); err != nil || !workers.Online || len(workers.Workers) != 1 ||
+		workers.Workers[0].OutputDir != "/home/hunter/huntdeck-subdomains" {
+		t.Errorf("workers = %s", body)
+	}
+	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("claim = %d: %s", res.StatusCode, body)
+	}
+	var claim apiReconClaimJSON
+	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+		t.Fatalf("claim = %s", body)
+	}
+	job := claim.Job
+	if job.Kind != "program" || len(job.Targets) != 1 || job.Targets[0] != "acme.example" {
+		t.Fatalf("job = %+v", job)
+	}
+	if job.Program.Platform != "fake" || job.Program.Handle != "acme" {
+		t.Fatalf("job program = %+v", job.Program)
+	}
+
+	// The same worker starting again gets the job its previous process left
+	// running back in the queue, and claims it again.
+	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/worker", apiReconHeartbeatJSON{
+		Name: "wsl", Version: "2", OutputDir: "/home/hunter/huntdeck-subdomains", Restarted: true})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("restart heartbeat = %d: %s", res.StatusCode, body)
+	}
+	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	var again apiReconClaimJSON
+	if err := json.Unmarshal([]byte(body), &again); err != nil || again.Job == nil || again.Job.ID != job.ID {
+		t.Fatalf("claim after restart = %s", body)
+	}
+
+	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/"+itoa(job.ID)+"/complete", apiReconCompleteJSON{
+		Worker: "wsl", OutputPath: "/home/hunter/huntdeck-subdomains/fake/acme/1_program_subs.txt",
+		ProbePath: "/home/hunter/huntdeck-subdomains/fake/acme/1_program_subs_httpx.txt",
+		ProbeResults: []apiReconProbe{{
+			Line: "https://www.acme.example [200] [Example] [nginx] [192.0.2.10]", URL: "https://www.acme.example",
+			Status: "200", Title: "Example", Tech: "nginx", IP: "192.0.2.10", Length: "1256",
+			Server: "nginx", CNAME: "www.acme.example.cdn.example", Screenshot: "output/screenshot/www.acme.example/x_1.png",
+			Response: "output/response/www.acme.example/x_1.txt",
+		}},
+		Results: []string{"API.acme.example", "https://www.acme.example/x", "api.acme.example", "192.0.2.7"}})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("complete = %d: %s", res.StatusCode, body)
+	}
+
+	// Normalised, deduplicated results show on the tab and the run's page.
+	_, body = e.do(c, http.MethodGet, "/programs/fake/acme?tab=subdomains", nil, nil)
+	for _, want := range []string{"api.acme.example", "www.acme.example", `<b>2</b> subdomains`, "worker online", "1_program_subs.txt"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Subdomains tab lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "192.0.2.7") {
+		t.Error("an IP line was kept")
+	}
+	_, body = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID), nil, nil)
+	if !strings.Contains(body, "www.acme.example") || !strings.Contains(body, "done") ||
+		!strings.Contains(body, "1_program_subs_httpx.txt") {
+		t.Errorf("job page = %s", body)
+	}
+	for _, want := range []string{"HTTP probe", "https://www.acme.example", "recon-http-2", "192.0.2.10",
+		"Example", "nginx", "www.acme.example.cdn.example", "/probe/0/shot", "/probe/0/response",
+		`role="tablist"`, `data-recon-tab="subdomains"`, `data-recon-tab="probe"`, "data-recon-collapse"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("job page's probe lacks %q", want)
+		}
+	}
+	_, body = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID)+"/probe.txt", nil, nil)
+	if body != "https://www.acme.example [200] [Example] [nginx] [192.0.2.10]\n" {
+		t.Errorf("probe export = %q", body)
+	}
+	// Both lists preview five rows: the jobs table and the program picker.
+	_, body = e.do(c, http.MethodGet, "/recon", nil, nil)
+	if got := strings.Count(body, "data-recon-collapse"); got != 2 {
+		t.Errorf("Recon page has %d collapsing lists; want the jobs and picker", got)
+	}
+	_, body = e.do(c, http.MethodGet, "/programs/fake/acme/subdomains.txt", nil, nil)
+	if body != "api.acme.example\nwww.acme.example\n" {
+		t.Errorf("program export = %q", body)
+	}
+	_, body = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID)+"/results.txt", nil, nil)
+	if body != "api.acme.example\nwww.acme.example\n" {
+		t.Errorf("run export = %q", body)
+	}
+
+	// A finished job can't be completed or failed again.
+	res, _ = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/"+itoa(job.ID)+"/fail",
+		apiReconFailJSON{Worker: "wsl", Error: "late"})
+	if res.StatusCode != http.StatusConflict {
+		t.Errorf("failing a done job = %d", res.StatusCode)
+	}
+}
+
+// Only targets from a program's in-scope assets are queueable, and an
+// out-of-scope host is refused.
+func TestReconTargetOnly(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+
+	// A wildcard is queued without its "*." (subfinder refuses it).
+	res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{
+		"program": {"fake/acme"}, "target": {"*.acme.example"}, "kind": {"wildcard"}, "next": {"/targets?kind=wildcards"}}, nil)
+	if got := res.Header.Get("Location"); got != "/targets?kind=wildcards&msg=recon-queued" {
+		t.Fatalf("wildcard queue = %q", got)
+	}
+	// The out-of-scope admin host names no allowed domain.
+	res, _ = e.do(c, http.MethodPost, "/recon/start", url.Values{
+		"program": {"fake/evil"}, "target": {"admin.acme.example"}, "kind": {"url"}}, nil)
+	if got := res.Header.Get("Location"); got != "/recon?err=recon-none" {
+		t.Fatalf("out-of-scope target = %q", got)
+	}
+	// A CIDR contributes no host, so there is nothing to enumerate.
+	res, _ = e.do(c, http.MethodPost, "/recon/start", url.Values{
+		"program": {"fake/evil"}, "target": {"192.0.2.0/24"}, "kind": {"cidr"}}, nil)
+	if got := res.Header.Get("Location"); got != "/recon?err=recon-none" {
+		t.Fatalf("cidr target = %q", got)
+	}
+
+	// The URL target is the path rule's host, not its parent.
+	res, _ = e.do(c, http.MethodPost, "/recon/start", url.Values{
+		"program": {"fake/acme"}, "target": {"https://api.acme.example/v2"}, "asset_type": {"url"}}, nil)
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("url queue = %d", res.StatusCode)
+	}
+
+	_, body := doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs?status=queued", nil)
+	var queued apiReconJobListJSON
+	if err := json.Unmarshal([]byte(body), &queued); err != nil || queued.Total != 2 {
+		t.Fatalf("queued jobs = %s", body)
+	}
+	targets := map[string]bool{}
+	for _, j := range queued.Jobs {
+		targets[j.Target] = true
+	}
+	if !targets["acme.example"] || !targets["api.acme.example"] {
+		t.Errorf("queued target jobs = %v", targets)
+	}
+	// An API target that isn't in the program's scope makes no job.
+	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs", apiReconCreateJSON{
+		Program: "fake/acme", Target: "other.example", Kind: "domain"})
+	var made apiReconCreatedJSON
+	if err := json.Unmarshal([]byte(body), &made); err != nil || res.StatusCode != http.StatusAccepted || made.Created != 0 || made.Skipped != 1 {
+		t.Errorf("out-of-scope API target = %d %s", res.StatusCode, body)
+	}
+}
+
+// Multiple programs queue in one go; a read-only copy serves no recon.
+// Forgetting a worker: an online one is refused (its next heartbeat would
+// list it again), and one that's already gone says so. The store test covers
+// the removal and the automatic prune of long-dead rows.
+func TestReconForgetWorker(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	if res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/worker",
+		map[string]any{"name": "wsl", "output_dir": "/tmp/out", "subfinder": "subfinder"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("heartbeat = %d: %s", res.StatusCode, body)
+	}
+	_, page := e.do(c, http.MethodGet, "/recon", nil, nil)
+	if !strings.Contains(page, "wsl") || !strings.Contains(page, "recon-on") {
+		t.Error("online worker isn't listed as online")
+	}
+	if strings.Contains(page, "/recon/workers/wsl/forget") {
+		t.Error("offers Forget for an online worker")
+	}
+	if res, _ := e.do(c, http.MethodPost, "/recon/workers/wsl/forget", nil, nil); res.StatusCode != http.StatusSeeOther ||
+		res.Header.Get("Location") != "/recon?err=recon-worker-online" {
+		t.Errorf("forget online = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	if res, _ := e.do(c, http.MethodPost, "/recon/workers/never/forget", nil, nil); res.StatusCode != http.StatusSeeOther ||
+		res.Header.Get("Location") != "/recon?err=recon-worker-gone" {
+		t.Errorf("forget unknown = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	ro := newTestEnv(t, func(d *Deps) { d.ReadOnly = true })
+	if res, _ := ro.do(ro.client(), http.MethodPost, "/recon/workers/wsl/forget", nil, nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("read-only forget = %d", res.StatusCode)
+	}
+}
+
+func TestReconManyAndReadOnly(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	res, _ := e.do(e.client(), http.MethodPost, "/recon/start", url.Values{
+		"programs": {"fake/acme", "fake/evil", "fake/acme"}, "next": {"/recon"}}, nil)
+	if got := res.Header.Get("Location"); got != "/recon?msg=recon-queued" {
+		t.Fatalf("many queue = %q", got)
+	}
+	_, body := doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs", nil)
+	var list apiReconJobListJSON
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatal(err)
+	}
+	// evil has an app URL and a CIDR: the URL queues too.
+	if list.Total != 2 {
+		t.Errorf("jobs = %d, want 2 (acme and evil)", list.Total)
+	}
+
+	ro := newTestEnv(t, func(d *Deps) { d.ReadOnly = true })
+	if res, _ := ro.do(ro.client(), http.MethodGet, "/recon", nil, nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("read-only recon page = %d", res.StatusCode)
+	}
+	if res, _ := ro.do(ro.client(), http.MethodPost, "/recon/start", url.Values{"program": {"fake/acme"}}, nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("read-only queue = %d", res.StatusCode)
+	}
+	if res, _ := doJSON(t, ro, http.MethodGet, "/api/v1/recon/jobs", nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("read-only recon API = %d", res.StatusCode)
+	}
+	_, body = ro.do(ro.client(), http.MethodGet, "/programs/fake/acme?tab=subdomains", nil, nil)
+	if strings.Contains(body, "Run full program") || strings.Contains(body, ">Subdomains<") {
+		t.Error("read-only program page offers recon")
+	}
+}
+
+// The scheduled rescan refreshes programs that were scanned before, once a
+// worker checks in, and leaves them alone while a job is queued or after a
+// run made now.
+func TestReconRescan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := newTestEnv(t)
+	c := e.client()
+	s := &server{Deps: Deps{Store: e.store, Log: slog.New(slog.DiscardHandler)}}
+	finish := func() {
+		t.Helper()
+		res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("claim = %d: %s", res.StatusCode, body)
+		}
+		var claim apiReconClaimJSON
+		if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+			t.Fatalf("claim = %s", body)
+		}
+		if res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/"+itoa(claim.Job.ID)+"/complete",
+			apiReconCompleteJSON{Worker: "wsl"}); res.StatusCode != http.StatusOK {
+			t.Fatalf("complete = %d: %s", res.StatusCode, body)
+		}
+	}
+
+	// Scan both programs once by hand, so they are eligible for a refresh.
+	res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{
+		"programs": {"fake/acme", "fake/evil"}}, nil)
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("queue = %d", res.StatusCode)
+	}
+	finish()
+	finish()
+
+	// With no worker online nothing is queued, even though both are due.
+	if n, err := s.reconRescanDue(ctx, time.Nanosecond); err != nil || n != 0 {
+		t.Fatalf("rescan without a worker = %d, %v; want none", n, err)
+	}
+	res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/worker", apiReconHeartbeatJSON{
+		Name: "wsl", Version: "1", OutputDir: "/tmp/out"})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("heartbeat = %d: %s", res.StatusCode, body)
+	}
+
+	// A tiny interval makes the runs just finished due again.
+	if n, err := s.reconRescanDue(ctx, time.Nanosecond); err != nil || n != 2 {
+		t.Fatalf("rescan = %d, %v; want both programs", n, err)
+	}
+	if n, err := s.reconRescanDue(ctx, time.Nanosecond); err != nil || n != 0 {
+		t.Fatalf("rescan while queued = %d, %v; want none", n, err)
+	}
+	finish()
+	finish()
+	if n, err := s.reconRescanDue(ctx, 14*24*time.Hour); err != nil || n != 0 {
+		t.Fatalf("rescan after recent runs = %d, %v; want none", n, err)
+	}
+	if n, err := s.reconRescanDue(ctx, 0); err != nil || n != 0 {
+		t.Fatalf("disabled rescan = %d, %v; want none", n, err)
+	}
+}
+
+// Empty results and a failed run still render: the page's empty states use
+// the job's status, not only its findings.
+func TestReconJobPageEmptyStates(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	queue := func() int64 {
+		t.Helper()
+		res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"programs": {"fake/acme"}}, nil)
+		if res.StatusCode != http.StatusSeeOther {
+			t.Fatalf("queue = %d", res.StatusCode)
+		}
+		res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("claim = %d: %s", res.StatusCode, body)
+		}
+		var claim apiReconClaimJSON
+		if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+			t.Fatalf("claim = %s", body)
+		}
+		return claim.Job.ID
+	}
+
+	failed := queue()
+	if res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/"+itoa(failed)+"/fail",
+		apiReconFailJSON{Worker: "wsl", Error: "subfinder exploded"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("fail = %d: %s", res.StatusCode, body)
+	}
+	_, body := e.do(c, http.MethodGet, "/recon/"+itoa(failed), nil, nil)
+	if !strings.Contains(body, "The run failed") {
+		t.Errorf("failed job page lacks its empty state")
+	}
+
+	empty := queue()
+	if res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/"+itoa(empty)+"/complete",
+		apiReconCompleteJSON{Worker: "wsl"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("complete = %d: %s", res.StatusCode, body)
+	}
+	_, body = e.do(c, http.MethodGet, "/recon/"+itoa(empty), nil, nil)
+	if !strings.Contains(body, "found no subdomains") {
+		t.Errorf("empty job page lacks its empty state")
+	}
+}
+
+// The jobs list and a program's runs keep only the newest runs, so they match
+// the files the worker left on disk; an old run's page is gone.
+func TestReconKeepsLatestRuns(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t, func(d *Deps) { d.ReconKeep = 2 })
+	c := e.client()
+	var ids []int64
+	for range 3 {
+		res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"programs": {"fake/acme"}}, nil)
+		if res.StatusCode != http.StatusSeeOther {
+			t.Fatalf("queue = %d", res.StatusCode)
+		}
+		res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("claim = %d: %s", res.StatusCode, body)
+		}
+		var claim apiReconClaimJSON
+		if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+			t.Fatalf("claim = %s", body)
+		}
+		id := claim.Job.ID
+		ids = append(ids, id)
+		if res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/"+itoa(id)+"/complete",
+			apiReconCompleteJSON{Worker: "wsl",
+				OutputPath: "/home/hunter/huntdeck-subdomains/fake/acme/" + itoa(id) + "_program_subs.txt"}); res.StatusCode != http.StatusOK {
+			t.Fatalf("complete = %d: %s", res.StatusCode, body)
+		}
+	}
+
+	_, body := doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs?limit=10", nil)
+	var list apiReconJobListJSON
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatal(err)
+	}
+	if list.Total != 2 || len(list.Jobs) != 2 || list.Jobs[0].ID != ids[2] || list.Jobs[1].ID != ids[1] {
+		t.Errorf("jobs after three runs = %+v; want only the newest two", list.Jobs)
+	}
+	if res, _ := e.do(c, http.MethodGet, "/recon/"+itoa(ids[0]), nil, nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("old run page = %d; want 404", res.StatusCode)
+	}
+	_, body = e.do(c, http.MethodGet, "/recon", nil, nil)
+	for _, want := range []string{itoa(ids[1]) + "_program_subs.txt", itoa(ids[2]) + "_program_subs.txt"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("jobs list lacks %q", want)
+		}
+	}
+	_, body = e.do(c, http.MethodGet, "/programs/fake/acme?tab=subdomains", nil, nil)
+	if strings.Contains(body, itoa(ids[0])+"_program_subs.txt") {
+		t.Error("Subdomains tab still lists the pruned run")
+	}
+}
+
+// One button queues every open program with a domain to enumerate, one job
+// each, and skips programs already queued.
+func TestReconQueueAll(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"all": {"1"}, "next": {"/recon"}}, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?msg=recon-queued" {
+		t.Fatalf("queue all = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	_, body := doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs?limit=10", nil)
+	var list apiReconJobListJSON
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatal(err)
+	}
+	if list.Total != 2 {
+		t.Fatalf("queue all made %d jobs; want one per program", list.Total)
+	}
+	for _, j := range list.Jobs {
+		if j.Kind != "program" {
+			t.Errorf("job %+v isn't a whole-program run", j)
+		}
+	}
+	// Clicking it again while both wait makes no duplicates.
+	res, _ = e.do(c, http.MethodPost, "/recon/start", url.Values{"all": {"1"}}, nil)
+	if got := res.Header.Get("Location"); got != "/recon?err=recon-active" {
+		t.Errorf("second queue all = %q", got)
+	}
+}
+
+// The Results page lists every program's subdomains and newest probed
+// hosts, and its raw buttons serve plain text across programs.
+func TestResultsPageAndRawLists(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	ctx := context.Background()
+	res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"all": {"1"}}, nil)
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("queue = %d", res.StatusCode)
+	}
+	for range 2 {
+		res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("claim = %d: %s", res.StatusCode, body)
+		}
+		var claim apiReconClaimJSON
+		if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+			t.Fatalf("claim = %s", body)
+		}
+		results, probes := []string{"api.acme.example", "www.acme.example"}, []apiReconProbe{{
+			Line: "https://www.acme.example [200] [Acme] [nginx]", URL: "https://www.acme.example", Status: "200",
+			Title: "Acme", Tech: "nginx"}}
+		if claim.Job.Program.Handle == "evil" {
+			results, probes = []string{"app.evil.example"}, []apiReconProbe{{
+				Line: "https://app.evil.example [302] [Evil] [Caddy]", URL: "https://app.evil.example", Status: "302",
+				Title: "Evil", Tech: "Caddy"}}
+		}
+		if res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/"+itoa(claim.Job.ID)+"/complete",
+			apiReconCompleteJSON{Worker: "wsl", ProbeResults: probes, Results: results}); res.StatusCode != http.StatusOK {
+			t.Fatalf("complete = %d: %s", res.StatusCode, body)
+		}
+	}
+
+	_, body := e.do(c, http.MethodGet, "/results", nil, nil)
+	for _, want := range []string{"All results", "api.acme.example", "app.evil.example", "Acme Corp",
+		`href="/api/v1/results"`, `href="/api/v1/results_httprobe"`, "data-select-all", "data-recon-collapse"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Results page lacks %q", want)
+		}
+	}
+	_, body = e.do(c, http.MethodGet, "/results?tab=probe", nil, nil)
+	for _, want := range []string{"https://www.acme.example", "https://app.evil.example", "Caddy", "recon-http-3"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("probe results lack %q", want)
+		}
+	}
+
+	acme, err := e.store.Program(ctx, "fake", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body = e.do(c, http.MethodGet, "/results?programs="+itoa(acme.ID), nil, nil)
+	if !strings.Contains(body, "api.acme.example") || strings.Contains(body, "app.evil.example") {
+		t.Error("the program filter didn't narrow the results")
+	}
+
+	_, body = e.do(c, http.MethodGet, "/api/v1/results", nil, nil)
+	if strings.Count(body, "api.acme.example") != 1 || !strings.Contains(body, "app.evil.example") ||
+		!strings.Contains(body, "www.acme.example") {
+		t.Errorf("raw subdomains = %q", body)
+	}
+	_, body = e.do(c, http.MethodGet, "/api/v1/results_httprobe", nil, nil)
+	if !strings.Contains(body, "https://www.acme.example [200]") || !strings.Contains(body, "https://app.evil.example [302]") {
+		t.Errorf("raw hosts = %q", body)
+	}
+	res, _ = e.do(c, http.MethodGet, "/api/v1/results?download=1", nil, nil)
+	if !strings.Contains(res.Header.Get("Content-Disposition"), "subdomains.txt") {
+		t.Errorf("download header = %q", res.Header.Get("Content-Disposition"))
+	}
+
+	ro := newTestEnv(t, func(d *Deps) { d.ReadOnly = true })
+	if res, _ := ro.do(ro.client(), http.MethodGet, "/results", nil, nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("read-only results page = %d", res.StatusCode)
+	}
+	if res, _ := doJSON(t, ro, http.MethodGet, "/api/v1/results", nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("read-only raw results = %d", res.StatusCode)
+	}
+}
+
+// The Results page's probed hosts narrow by status class and sort by any
+// column, blanks last; its subdomains sort by name and sighting.
+func TestResultsFilterAndSort(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	if res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"all": {"1"}}, nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("queue = %d", res.StatusCode)
+	}
+	for range 2 {
+		res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("claim = %d: %s", res.StatusCode, body)
+		}
+		var claim apiReconClaimJSON
+		if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+			t.Fatalf("claim = %s", body)
+		}
+		results := []string{"zeta.acme.example", "alpha.acme.example"}
+		probes := []apiReconProbe{
+			{URL: "https://www.acme.example", Status: "200", Title: "beta", IP: "192.0.2.2"},
+			{URL: "https://app.acme.example", Status: "302", Title: "", IP: "192.0.2.10"},
+			{URL: "https://old.acme.example", Status: "404", Title: "alpha", IP: "192.0.2.1"},
+		}
+		if claim.Job.Program.Handle == "evil" {
+			results = []string{"gamma.evil.example"}
+			probes = []apiReconProbe{{URL: "https://app.evil.example", Status: "500", Title: "gamma", IP: "198.51.100.7"}}
+		}
+		if res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/"+itoa(claim.Job.ID)+"/complete",
+			apiReconCompleteJSON{Worker: "wsl", Results: results, ProbeResults: probes}); res.StatusCode != http.StatusOK {
+			t.Fatalf("complete = %d: %s", res.StatusCode, body)
+		}
+	}
+
+	// A status chip leaves only that class, and switching tabs drops it.
+	_, body := e.do(c, http.MethodGet, "/results?tab=probe&class=2", nil, nil)
+	if !strings.Contains(body, "https://www.acme.example") || strings.Contains(body, "https://app.acme.example") {
+		t.Error("class=2 didn't leave only the 200 host")
+	}
+	// Each chip counts the hosts it would leave, before the filter applies.
+	for _, want := range []string{"All <span class=\"muted\">4</span>", "2xx <span class=\"muted\">1</span>",
+		"5xx <span class=\"muted\">1</span>", "No status <span class=\"muted\">0</span>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("class chips lack %q", want)
+		}
+	}
+	if !strings.Contains(body, `class="fchip on" href="/results?tab=probe&#43;class=2"`) &&
+		!strings.Contains(body, `class="fchip on" href="/results?class=2&amp;tab=probe"`) {
+		t.Errorf("the 2xx chip isn't marked on: %s", body)
+	}
+	_, body = e.do(c, http.MethodGet, "/results?tab=probe&class=none", nil, nil)
+	if strings.Contains(body, `class="mono probe-host"`) {
+		t.Error("class=none showed hosts that have a status")
+	}
+
+	// Sorting by host puts app.evil ahead of www.acme; sorting by title
+	// keeps the blank title last.
+	_, body = e.do(c, http.MethodGet, "/results?tab=probe&sort=host", nil, nil)
+	if a, b := strings.Index(body, "https://app.evil.example"), strings.Index(body, "https://www.acme.example"); a < 0 || b < 0 || a > b {
+		t.Errorf("host order: app at %d, www at %d", a, b)
+	}
+	_, body = e.do(c, http.MethodGet, "/results?tab=probe&sort=title", nil, nil)
+	if a, b := strings.Index(body, "https://app.acme.example"), strings.Index(body, "https://old.acme.example"); a < 0 || b < 0 || a < b {
+		t.Errorf("blank title is not last: blank at %d, alpha at %d", a, b)
+	}
+	// Sorting a narrowed list keeps the class, and picking a class keeps the
+	// order, so a reader can combine them.
+	_, body = e.do(c, http.MethodGet, "/results?tab=probe&class=4&sort=host&dir=desc", nil, nil)
+	for _, want := range []string{`class="fchip on" href="/results?class=4&amp;dir=desc&amp;sort=host&amp;tab=probe"`,
+		`href="/results?dir=desc&amp;sort=host&amp;tab=probe"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("sorting lost the class or the chip lost the sort: %s", want)
+		}
+	}
+
+	// Subdomains sort by name, either way.
+	_, body = e.do(c, http.MethodGet, "/results?tab=subdomains&sort=subdomain&dir=desc", nil, nil)
+	if a, b := strings.Index(body, "zeta.acme.example"), strings.Index(body, "alpha.acme.example"); a < 0 || b < 0 || a > b {
+		t.Errorf("subdomain desc order: zeta at %d, alpha at %d", a, b)
+	}
+	// A column's header carries its sort arrow and the state screen readers
+	// need.
+	if !strings.Contains(body, `aria-sort="descending"`) || !strings.Contains(body, "Subdomain ▼") {
+		t.Error("the sorted column has no arrow or aria-sort")
+	}
+}
+
+// The Recon page counts each state, shows how long a run took, and queues a
+// finished run's program again in one click without duplicating an active
+// one.
+func TestReconAgainAndStatusCounts(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	ctx := context.Background()
+	res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"programs": {"fake/acme"}, "next": {"/recon"}}, nil)
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("queue = %d", res.StatusCode)
+	}
+	_, body := e.do(c, http.MethodGet, "/recon", nil, nil)
+	if !strings.Contains(body, `queued <span class="muted">1</span>`) {
+		t.Errorf("the queued count is missing: %s", body)
+	}
+
+	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	var claim apiReconClaimJSON
+	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+		t.Fatalf("claim = %s", body)
+	}
+	id := claim.Job.ID
+	// While it runs, the jobs list shows for how long.
+	_, body = e.do(c, http.MethodGet, "/recon", nil, nil)
+	if !strings.Contains(body, `class="muted small rj-took">· `) {
+		t.Errorf("a running job's duration is missing: %s", body)
+	}
+	if res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/"+itoa(id)+"/complete",
+		apiReconCompleteJSON{Worker: "wsl", Results: []string{"www.acme.example"}}); res.StatusCode != http.StatusOK {
+		t.Fatalf("complete = %d: %s", res.StatusCode, body)
+	}
+	_, body = e.do(c, http.MethodGet, "/recon", nil, nil)
+	if !strings.Contains(body, `done <span class="muted">1</span>`) || !strings.Contains(body, `/recon/`+itoa(id)+`/again`) {
+		t.Errorf("the done job lacks its count or its run-again button: %s", body)
+	}
+
+	// Running it again queues one job for the same program.
+	res, _ = e.do(c, http.MethodPost, "/recon/"+itoa(id)+"/again", nil, nil)
+	if got := res.Header.Get("Location"); got != "/recon?msg=recon-queued" {
+		t.Fatalf("run again = %q", got)
+	}
+	queued, _, err := e.store.ReconJobs(ctx, store.ReconJobFilter{Status: store.ReconQueued, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig, err := e.store.ReconJob(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queued) != 1 || queued[0].ProgramID != orig.ProgramID || queued[0].Kind != orig.Kind || queued[0].ID == id {
+		t.Fatalf("queued again = %+v", queued)
+	}
+	// A second click while one is queued makes no duplicates.
+	res, _ = e.do(c, http.MethodPost, "/recon/"+itoa(id)+"/again", nil, nil)
+	if got := res.Header.Get("Location"); got != "/recon?err=recon-active" {
+		t.Errorf("second run again = %q", got)
+	}
+}

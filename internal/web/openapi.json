@@ -37,6 +37,10 @@
     {
       "name": "HuntDeck",
       "description": "HuntDeck itself: what it holds, polling, and health."
+    },
+    {
+      "name": "Recon",
+      "description": "Subdomain reconnaissance: jobs the dashboard queues and a worker on your own machine runs. The worker claims jobs, runs subfinder and then probes what it found with httpx, uploads the subdomains, reports where both files went, and checks in here. It needs no key, so reach HuntDeck only from your machine or a private network."
     }
   ],
   "paths": {
@@ -3380,7 +3384,6 @@
                   "bugcrowd",
                   "intigriti",
                   "yeswehack",
-
                   "hackenproof",
                   "independent",
                   "other"
@@ -3588,6 +3591,667 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReportsAnalytics"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/results": {
+      "get": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "listReconResults",
+        "summary": "List every subdomain",
+        "description": "Every subdomain found across all programs, one per line, deduplicated and in name order: the raw list for piping into other tools. Only the user's own copy has recon data.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Only entries containing this text (case-insensitive).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "description": "1: ask the browser to save it as a file instead of showing it.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            },
+            "example": "1"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Plain text, one entry per line.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/results_httprobe": {
+      "get": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "listReconHttprobe",
+        "summary": "List every probed host",
+        "description": "Every host answered by each program's newest HTTP probe, as httpx printed it, one line per URL and in URL order: the raw list for piping into other tools. Only the user's own copy has recon data.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Only entries containing this text (case-insensitive).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "description": "1: ask the browser to save it as a file instead of showing it.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            },
+            "example": "1"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Plain text, one entry per line.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/recon/jobs": {
+      "post": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "createReconJobs",
+        "summary": "Queue subdomain reconnaissance",
+        "description": "Queues one enumeration per named program: every in-scope domain of the program, or, with target and kind, just that target. Only targets derived from the program's in-scope assets are accepted; a job already queued or running for the same program and target is skipped. A subfinder worker on your machine takes the jobs.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "programs": [
+                  "hackerone/acme"
+                ],
+                "target": "example.com",
+                "kind": "domain"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Queued. created is how many jobs were made; skipped counts programs with no usable target, paused programs, and jobs already queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No program, more than 50, or a body that isn't JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "listReconJobs",
+        "summary": "List recon jobs",
+        "description": "Jobs newest first, with the domains each handed to subfinder.",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only jobs in this state.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "queued",
+                "running",
+                "done",
+                "failed",
+                "canceled"
+              ]
+            }
+          },
+          {
+            "name": "program",
+            "in": "query",
+            "description": "Only this program's jobs, as platform/handle.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "hackerone/acme"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many.",
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "How many to skip.",
+            "schema": {
+              "type": "integer",
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconJobList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such program.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/recon/jobs/{id}": {
+      "get": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "getReconJob",
+        "summary": "Get a recon job",
+        "description": "One job and where the worker saved its file.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The job.",
+            "schema": {
+              "type": "integer"
+            },
+            "example": 1
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconJob"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/recon/jobs/claim": {
+      "post": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "claimReconJob",
+        "summary": "Claim a recon job",
+        "description": "A worker takes the oldest queued job and marks it running; job is null when the queue is empty. A job left running for over two hours goes back in the queue first, so a worker that died doesn't block it.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "worker": "wsl"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A job, or null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconClaim"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No worker name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/recon/jobs/{id}/complete": {
+      "post": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "completeReconJob",
+        "summary": "Upload a run's results",
+        "description": "Stores what subfinder found, updates the program's subdomains and marks the job done. Lines are normalised and deduplicated; at most 200,000 are kept. output_path is where the worker saved its own copy; probe_path is the file httpx saved when it probed those subdomains, probe_results what it found per host (status, title, technologies, length, server, CNAME and IP, plus the screenshot and stored response's paths under the program's directory, at most 20,000), and probe_error why that probe failed, if it did; a failed probe doesn't fail the run.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The job.",
+            "schema": {
+              "type": "integer"
+            },
+            "example": 1
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "worker": "wsl",
+                "output_path": "/home/you/huntdeck-subdomains/hackerone/acme/12_program_subs.txt",
+                "probe_path": "/home/you/huntdeck-subdomains/hackerone/acme/12_program_subs_httpx.txt",
+                "probe_results": [
+                  {
+                    "line": "https://www.example.com [200] [Example Domain] [nginx] [192.0.2.10]",
+                    "url": "https://www.example.com",
+                    "status": "200",
+                    "title": "Example Domain",
+                    "length": "1256",
+                    "server": "nginx",
+                    "ip": "192.0.2.10",
+                    "cname": "www.example.com.cdn.example",
+                    "tech": "nginx",
+                    "screenshot": "output/screenshot/www.example.com/abc_1.png",
+                    "response": "output/response/www.example.com/abc_1.txt"
+                  }
+                ],
+                "results": [
+                  "www.example.com",
+                  "api.example.com"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done: the finished job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No worker, or a body that isn't JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The job isn't running any more (finished, failed or canceled).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/recon/jobs/{id}/fail": {
+      "post": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "failReconJob",
+        "summary": "Report a failed run",
+        "description": "Marks a queued or running job failed, with the worker's reason shown on the job's page.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The job.",
+            "schema": {
+              "type": "integer"
+            },
+            "example": 1
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "worker": "wsl",
+                "error": "subfinder exited with status 1"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Failed: the job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No worker, or a body that isn't JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The job isn't queued or running any more.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/recon/worker": {
+      "post": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "reconHeartbeat",
+        "summary": "Worker heartbeat",
+        "description": "Records a worker's name, version, subfinder path, output directory and the job it is running, so the Recon page can show it online. A newly started worker sends `restarted: true`, which puts any job still running under its name (left by the previous, now-gone process) back in the queue.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "name": "wsl",
+                "version": "1",
+                "output_dir": "/home/you/huntdeck-subdomains",
+                "subfinder": "/usr/local/bin/subfinder",
+                "current_job": null,
+                "restarted": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OK"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No name, or a field that is too long.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "listReconWorkers",
+        "summary": "List workers",
+        "description": "The workers that checked in, most recently seen first, and whether any is online (seen in the last two minutes).",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconWorkerList"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }

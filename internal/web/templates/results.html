@@ -1,0 +1,127 @@
+{{define "topbar-title"}}<h1>Results</h1>{{end}}
+
+{{/* Every program's recon results in one list: the subdomains found across
+   runs, and the hosts the newest HTTP probe answered. The raw lists are the
+   API's plain-text exports. */}}
+{{define "content"}}{{with .Data}}
+<div class="recon">
+<section class="panel">
+  <div class="panel-head">
+    <h2>All results</h2>
+    <span class="recon-filters">
+      <a class="fchip{{if eq .Tab "subdomains"}} on{{end}}" href="{{.SubdomainURL}}">Subdomains <span class="muted">{{num .FindingsTotal}}</span></a>
+      <a class="fchip{{if eq .Tab "probe"}} on{{end}}" href="{{.ProbeURL}}">HTTP probe <span class="muted">{{num .ProbesTotal}}</span></a>
+    </span>
+  </div>
+  <p class="recon-lede">Every program's subdomains, and the hosts its newest HTTP probe answered. The raw lists are plain text, one entry per line, ready to pipe.</p>
+  <div class="recon-actions">
+    <a class="button secondary small" href="/api/v1/results" target="_blank" rel="noopener"><svg class="i"><use href="#i-download"/></svg>Every subdomain (.txt)</a>
+    <a class="button secondary small" href="/api/v1/results_httprobe" target="_blank" rel="noopener"><svg class="i"><use href="#i-download"/></svg>Every probed host (.txt)</a>
+    <button type="button" class="button secondary small" data-copy-url="/api/v1/results" title="Copy every subdomain"><svg class="i"><use href="#i-copy"/></svg><span class="label">Copy subdomains</span></button>
+    <button type="button" class="button secondary small" data-copy-url="/api/v1/results_httprobe" title="Copy every probed host"><svg class="i"><use href="#i-copy"/></svg><span class="label">Copy hosts</span></button>
+    <span class="grow"></span>
+    <a class="link small" href="/recon">Recon jobs →</a>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>Programs</h2><span class="muted small">tick programs to narrow the lists; none ticks every program</span></div>
+  {{if .Programs}}
+  <form class="recon-pick" method="get" action="/results">
+    <input type="hidden" name="tab" value="{{.Tab}}">
+    <div class="recon-search">
+      <label class="search sm"><svg class="i"><use href="#i-search"/></svg>
+        <input type="search" name="q" value="{{.Query}}" placeholder="Filter subdomains and hosts" aria-label="Filter results" autocomplete="off" spellcheck="false"></label>
+      <button type="submit" class="button secondary small">Filter results</button>
+      {{if .Query}}<a class="link small" href="/results?tab={{.Tab}}">Clear</a>{{end}}
+    </div>
+    <div class="table-wrap" data-recon-collapse>
+    <table class="fixed recon-programs">
+      <thead><tr><th class="rp-pick"><input type="checkbox" data-select-all aria-label="Select every program"></th><th>Program</th><th class="num rp-scope">Subdomains</th><th class="num rp-finds">Probed</th></tr></thead>
+      <tbody>{{range .Programs}}<tr>
+        <td class="rp-pick"><input class="pick" type="checkbox" name="programs" value="{{.ID}}" aria-label="Only {{.Name}}"{{if index $.Data.Selected .ID}} checked{{end}}></td>
+        <td><div class="pn">{{template "ptag" .Platform}}<a class="name" href="/programs/{{.Platform}}/{{.Handle}}?tab=subdomains" title="{{.Name}}">{{.Name}}</a>{{if .Private}} <span class="chip private">private</span>{{end}}{{if ne .State "open"}} <span class="chip {{.State}}">{{.State}}</span>{{end}}</div></td>
+        <td class="num rp-scope">{{if .Findings}}{{num .Findings}}{{else}}<span class="zero">—</span>{{end}}</td>
+        <td class="num rp-finds">{{if .Probes}}{{num .Probes}}{{else}}<span class="zero">—</span>{{end}}</td>
+      </tr>{{end}}</tbody>
+    </table>
+    </div>
+    <div class="recon-actions">
+      <button type="submit" class="button">Show selected</button>
+      <a class="link small" href="/results?tab={{.Tab}}">Clear</a>
+      <span class="grow"></span>
+      <span class="muted small">Ticking none shows every program.</span>
+    </div>
+  </form>
+  {{else}}<div class="empty-state small">Nothing found yet. Use <a class="link" href="/recon">Recon</a> to enumerate a program.</div>{{end}}
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>{{if eq .Tab "probe"}}Probed hosts{{else}}Subdomains{{end}}</h2><span class="muted small">{{num .Total}} matching</span></div>
+  {{if eq .Tab "probe"}}
+    {{if .Probes}}
+    <div class="recon-search recon-chips">
+      <span class="recon-filters">
+        <a class="fchip{{if eq .Class ""}} on{{end}}" href="{{.FilterURL "class" ""}}">All <span class="muted">{{num .ProbeAllTotal}}</span></a>
+        {{range $c := (list "2" "3" "4" "5")}}<a class="fchip{{if eq $.Data.Class $c}} on{{end}}" href="{{$.Data.FilterURL "class" $c}}">{{$c}}xx <span class="muted">{{num (index $.Data.ClassCounts $c)}}</span></a>{{end}}
+        <a class="fchip{{if eq .Class "none"}} on{{end}}" href="{{.FilterURL "class" "none"}}">No status <span class="muted">{{num (index .ClassCounts "none")}}</span></a>
+      </span>
+      <span class="grow"></span>
+      <span class="muted small">Click a column to sort it</span>
+    </div>
+    <div class="table-wrap">
+    <table class="fixed recon-probes">
+      <thead><tr>
+        <th aria-sort="{{.SortAria "host"}}"><a href="{{.SortURL "host"}}">Host{{.SortMark "host"}}</a></th>
+        <th aria-sort="{{.SortAria "program"}}"><a href="{{.SortURL "program"}}">Program{{.SortMark "program"}}</a></th>
+        <th class="probe-status" aria-sort="{{.SortAria "status"}}"><a href="{{.SortURL "status"}}">Status{{.SortMark "status"}}</a></th>
+        <th aria-sort="{{.SortAria "title"}}"><a href="{{.SortURL "title"}}">Title{{.SortMark "title"}}</a></th>
+        <th class="probe-tech" aria-sort="{{.SortAria "tech"}}"><a href="{{.SortURL "tech"}}">Tech{{.SortMark "tech"}}</a></th>
+        <th class="probe-ip" aria-sort="{{.SortAria "ip"}}"><a href="{{.SortURL "ip"}}">IP{{.SortMark "ip"}}</a></th>
+        <th><span class="sr-only">Links</span></th>
+      </tr></thead>
+      <tbody>{{range .Probes}}<tr>
+        <td class="mono probe-host">{{if .RespURL}}<a class="probe-open" href="{{.RespURL}}" target="_blank" rel="noopener" data-probe-response="{{.RespURL}}" title="Show the response httpx stored for this host">{{.URL}}</a>{{else}}{{.URL}}{{end}}</td>
+        <td>{{template "pname" (plink .Program)}}</td>
+        <td class="probe-status"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}>{{if .Status}}<span class="chip recon-http-{{.Class}}">{{.Status}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+        <td class="probe-title"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}>{{if .Title}}<span title="{{.Title}}">{{.Title}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+        <td class="probe-tech"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}>{{if .Tech}}<span title="{{.Tech}}">{{.Tech}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+        <td class="mono probe-ip"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}>{{if .IP}}{{.IP}}{{else}}<span class="zero">—</span>{{end}}</td>
+        <td class="acts nowrap"><a class="icon-btn" href="{{.URL}}" target="_blank" rel="noopener" title="Open {{.URL}} in a new tab"><svg class="i"><use href="#i-external"/></svg></a><button type="button" class="icon-btn" data-copy-text="{{.URL}}" title="Copy {{.URL}}"><svg class="i"><use href="#i-copy"/></svg></button><a class="icon-btn" href="/recon/{{.JobID}}" title="Open the run"><svg class="i"><use href="#i-chev"/></svg></a></td>
+      </tr>{{end}}</tbody>
+    </table>
+    </div>
+    {{template "pager" .Pager}}
+    {{else if .Pager.Beyond}}{{template "past-end" .Pager}}
+    {{else if or .Query (ne .Class "")}}<div class="empty-state small">No probed host matches that filter. <a class="link" href="/results?tab=probe">Clear</a></div>
+    {{else}}<div class="empty-state small">No HTTP probe has run yet. A worker probes every enumeration with httpx.</div>{{end}}
+  {{else}}
+    {{if .Findings}}
+    <div class="table-wrap">
+    <table class="fixed recon-results">
+      <thead><tr>
+        <th aria-sort="{{.SortAria "subdomain"}}"><a href="{{.SortURL "subdomain"}}">Subdomain{{.SortMark "subdomain"}}</a></th>
+        <th>Program</th>
+        <th class="nowrap" aria-sort="{{.SortAria "first"}}"><a href="{{.SortURL "first"}}">First seen{{.SortMark "first"}}</a></th>
+        <th class="nowrap" aria-sort="{{.SortAria "last"}}"><a href="{{.SortURL "last"}}">Last seen{{.SortMark "last"}}</a></th>
+        <th><span class="sr-only">Run</span></th>
+      </tr></thead>
+      <tbody>{{range .Findings}}<tr>
+        <td class="mono">{{.Subdomain}}</td>
+        <td>{{template "pname" (plink .Program)}}</td>
+        <td class="nowrap" title="{{datetime .FirstSeenAt}}">{{ago .FirstSeenAt}}</td>
+        <td class="nowrap" title="{{datetime .LastSeenAt}}">{{ago .LastSeenAt}}</td>
+        <td class="acts">{{if .LastJobID}}<a class="icon-btn" href="/recon/{{.LastJobID}}" title="Open the run that last found it"><svg class="i"><use href="#i-chev"/></svg></a>{{else}}<span class="zero">—</span>{{end}}</td>
+      </tr>{{end}}</tbody>
+    </table>
+    </div>
+    {{template "pager" .Pager}}
+    {{else if .Pager.Beyond}}{{template "past-end" .Pager}}
+    {{else if .Query}}<div class="empty-state small">No subdomain matches “{{.Query}}”. <a class="link" href="/results">Clear</a></div>
+    {{else}}<div class="empty-state small">Nothing found yet. Use <a class="link" href="/recon">Recon</a> to enumerate a program.</div>{{end}}
+  {{end}}
+</section>
+</div>
+{{template "probe-viewer" .}}
+<script src="{{static "recon.js"}}" defer></script>
+{{end}}{{end}}

@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"io/fs"
 	"math"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -115,6 +116,7 @@ var funcs = template.FuncMap{
 	"list":     func(v ...string) []string { return v },
 	"filesize": fileSize,
 	"lower":    strings.ToLower,
+	"base":     filepath.Base,
 	"truncate": func(s string, n int) string {
 		if r := []rune(s); len(r) > n {
 			return string(r[:n-1]) + "…"

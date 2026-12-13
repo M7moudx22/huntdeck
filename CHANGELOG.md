@@ -7,6 +7,84 @@ version.
 
 ## Unreleased
 
+- Subdomain reconnaissance: queue an enumeration for one in-scope target
+  (from Targets or a program's Scope tab) or a whole program, or several
+  programs on the new Recon page; a small worker on the machine with
+  `subfinder` claims the jobs, saves each run under
+  `~/huntdeck-subdomains/<platform>/<program>/` and uploads the lines.
+  Results show on a program's new Subdomains tab, each job's page (filter,
+  download) and the API (`/api/v1/recon/…`); they never go into seeds, and a
+  read-only copy has none. Run it with
+  `HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py`
+  (see [docs/recon.md](docs/recon.md)); `scripts/install-worker-service.sh`
+  keeps the worker online as a systemd user service, so a clicked scan starts
+  in seconds without a terminal. A worker that isn't running any more can be
+  forgotten from its row on the Recon page (and drops off by itself after a
+  month), so stale machines don't clutter the list. The program picker on the
+  Recon page lists every open program (100 at a time), showing a **no
+  domains** chip for the ones with nothing subfinder can enumerate, so the
+  count matches Programs; a header checkbox selects the page and **Queue all**
+  makes one whole-program run for every program with a domain, each still
+  probed with httpx. The worker batches queued jobs: one subfinder (`-dL`) and
+  one httpx (`-l`) cover up to 20 programs or 100 domains, and the found hosts
+  are split back to the program each belongs to (`HUNTDECK_RECON_BATCH_JOBS`,
+  `HUNTDECK_RECON_BATCH_DOMAINS`), so a large queue is tens of commands rather
+  than one per program; a program with more than 50 domains runs in chunks so
+  one big program can't fail its batch on the subfinder timeout. A restarted worker puts a killed batch's jobs back in
+  the queue instead of leaving them running. It shows five at a time with a
+  **Show all** arrow. A new
+  **Results** page (`/results`) gathers every program's subdomains and every
+  host the newest probe answered, with program checkboxes, a **Select all**
+  box and search; its buttons open the raw plain-text lists
+  `/api/v1/results` and `/api/v1/results_httprobe`.
+  A run's results and probe table share one panel behind **Subdomain** and
+  **HTTP probe** tabs, and both lists preview five rows until expanded. When
+  a run finishes, the worker probes its subdomains
+  with httpx (`-td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200
+  -location`), saving `<job-id>_<what>_subs_httpx.txt` beside the
+  subfinder file (whole-program runs also `latest_subs_httpx.txt`) and its
+  screenshots and stored responses under `<program>/output/`. The run's page
+  shows a table of 100 hosts per page, one column per field (port, status,
+  title, tech, length, server, CNAME, IP), the status coloured by its code and
+  shaped as a pill with a dot,
+  filterable and sortable by any header with its own `.txt`
+  download. A second box searches inside every stored response, by word or
+  regex; hovering a port or any value cell previews that URL's screenshot,
+  clicking one opens a large slideshow that walks every host of the run with a
+  capture, not only the 100 on the page (Previous/Next, ← →, +/−/Fit to zoom,
+  Esc), and clicking a host opens the response httpx stored (served from the
+  worker's directory mounted at `/recon`), on the run's page and on Results.
+  Stored responses are copied into each program's directory by scanning the
+  batch's files, because httpx's shared response index loses most hosts when
+  runs overlap; the worker rewrites that index from what it copied.
+  A host's other capture stands in when its own file is empty. Screenshots are a second pass (`-ss -fr -st 12 -sid 2 -t 1
+  -rl 5`) whose runs are serial inside (six pages at once left 2 of 24 captured
+  where one at a time got 22) but split between four processes, which captured
+  20 of 20 in 126s where one took about 500 (`HUNTDECK_HTTPX_SHOT_JOBS`); each
+  host is captured once, misses are retried (`HUNTDECK_HTTPX_SHOT_ATTEMPTS`),
+  wildcard certificate mismatches are ignored, every host is captured by
+  default (`HUNTDECK_HTTPX_SHOT_CODES=answered` skips 404/410/5xx pages) and
+  there is no time limit unless `HUNTDECK_HTTPX_SHOT_TIMEOUT` sets one. Captures
+  are refreshed on every scan and the newest two per host are kept; each
+  program's captures finish before that program is uploaded, so its page never
+  appears without them. A
+  probe that fails leaves the run done, with the reason. A program keeps only
+  the latest two runs, in the jobs list and on the worker's disk
+  (`HUNTDECK_KEEP_RUNS`, `0` for all): older runs' files are removed and their
+  pages with them, so no page points at a file that has gone. The worker keeps
+  each run's two text files and drops httpx's CSV, Markdown and JSON copies,
+  and while it is online HuntDeck queues a fresh whole-program run for every
+  program you have scanned before whose last run is older than
+  `HUNTDECK_RECON_RESCAN` (two weeks by default; `0` disables it), so a
+  program never scanned isn't started unasked. The Recon page's jobs list
+  previews five rows with a **Show all** arrow, like the program picker,
+  counts each job state, shows how long a run took, and queues a finished
+  run's program again in one click (refusing while one is already active).
+  A run's probe table narrows by status class and to the hosts it captured,
+  links each row to the live host, and its response dialog copies,
+  downloads or opens the response; the Results page narrows its hosts by
+  class too, sorts either list by any header, and links each host to the
+  live site.
 - Duplicates show the report they duplicate, where the platform says:
   HackerOne its ID and, with the website login, its severity, CVSS score,
   state and submission date (the report page's "Duplicate of" box);

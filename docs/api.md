@@ -6,6 +6,15 @@ you; `/api/v1/openapi.json` is the same as an OpenAPI 3.1 description.
 There's no login and no token: scripts and curl work as they are against
 your own HuntDeck.
 
+Subdomain enumeration is run by a worker on the machine with subfinder, not
+by HuntDeck itself: it claims jobs, uploads the subdomains and what its httpx
+probe found for each host (status, title, technologies, length, server, CNAME
+and IP, with the screenshot and stored response's paths), and checks in under
+`/api/v1/recon/…`. Its findings are also two plain-text lists across every
+program, ready to pipe: `/api/v1/results` (each subdomain once, in name order)
+and `/api/v1/results_httprobe` (each host from every program's newest probe,
+one httpx line per URL). See [Subdomain reconnaissance](recon.md).
+
 
 Targets come back as plain text by default, streamed in full, so they pipe
 straight into tools; everything else is JSON. Lists are paged: programs with
@@ -32,6 +41,10 @@ curl -s "http://127.0.0.1:8080/api/v1/changes?since=24h"
 curl -s "http://127.0.0.1:8080/api/v1/match?host=app.example.com"
 curl -s "http://127.0.0.1:8080/api/v1/targets?kind=wildcards&sort=best"   # newest, most promising first
 subfinder -d example.com -silent | curl -s --data-binary @- "http://127.0.0.1:8080/api/v1/match?format=txt"   # keep the in-scope hosts
+curl -s -X POST http://127.0.0.1:8080/api/v1/recon/jobs -d '{"program":"hackerone/acme"}'   # queue a program's recon
+curl -s "http://127.0.0.1:8080/api/v1/recon/jobs?status=queued"   # what a worker can take
+curl -s "http://127.0.0.1:8080/api/v1/results"   # every subdomain found, one per line
+curl -s "http://127.0.0.1:8080/api/v1/results_httprobe"   # every host the newest probe answered
 curl -s "http://127.0.0.1:8080/api/v1/reports?status=you"     # your reports waiting on your reply
 curl -s "http://127.0.0.1:8080/api/v1/reports/analytics?range=year"   # your numbers this year
 curl -s "http://127.0.0.1:8080/api/v1/status"

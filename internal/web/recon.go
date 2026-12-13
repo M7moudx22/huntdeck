@@ -1,0 +1,798 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mdpsec/huntdeck/internal/recon"
+	"github.com/mdpsec/huntdeck/internal/scope"
+	"github.com/mdpsec/huntdeck/internal/store"
+)
+
+// reconWorkerView is a worker with whether it checked in recently enough
+// to take a job.
+type reconWorkerView struct {
+	store.ReconWorker
+	Online bool
+}
+
+// reconWorkerOnline is how recently a worker must have checked in to be
+// shown as online.
+const reconWorkerOnline = 2 * time.Minute
+
+// reconJobRow is a job in the Recon page's table, with how long it ran and
+// whether it can be queued again.
+type reconJobRow struct {
+	store.ReconJob
+	Elapsed string // the run's duration, while running or once finished
+	Again   bool   // a finished job can be queued for its program again
+}
+
+// reconData is the Recon page: workers, queued and past jobs, and the
+// programs a job can be started for.
+type reconData struct {
+	Workers      []reconWorkerView
+	Online       bool
+	OutputDir    string
+	Jobs         []reconJobRow
+	StatusCounts map[string]int
+	Pager        pager
+	Status       string
+	Programs     []store.ReconProgram
+	ProgramPager pager
+	ProgramQuery string
+	Queueable    int    // open programs with a domain to enumerate
+	Next         string // where a queued job returns to: this page as it is
+}
+
+// programReconView is a program's Subdomains tab: everything found for it,
+// its runs, and the workers that can run more.
+type programReconView struct {
+	Workers    []reconWorkerView
+	Online     bool
+	OutputDir  string
+	Jobs       []store.ReconJob
+	JobsTotal  int
+	Findings   []store.ReconFinding
+	Total      int
+	Query      string
+	Pager      pager
+	ExportURL  string
+	RunURL     string
+	DownloadOn bool
+}
+
+func (s *server) recon(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusNotFound, "Recon is only on your own HuntDeck.")
+		return
+	}
+	ctx := r.Context()
+	const perPage = 30
+	status := r.URL.Query().Get("status")
+	if status != "" && !slices.Contains(reconStatuses, status) {
+		status = ""
+	}
+	jobs, total, err := s.Store.ReconJobs(ctx, store.ReconJobFilter{Status: status, Limit: perPage,
+		Offset: (pageFrom(r) - 1) * perPage})
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	workers, online, dir, err := s.reconWorkers(ctx)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	counts, err := s.Store.ReconJobStatusCounts(ctx)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	rows := make([]reconJobRow, 0, len(jobs))
+	for _, j := range jobs {
+		rows = append(rows, newReconJobRow(j))
+	}
+	pq := strings.TrimSpace(r.URL.Query().Get("pq"))
+	const programsPerPage = 100
+	programs, programTotal, err := s.Store.ReconPrograms(ctx, pq, programsPerPage,
+		(pageParam(r, "pp")-1)*programsPerPage)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	queueable, err := s.Store.ReconQueueableCount(ctx, pq)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.render(w, r, http.StatusOK, "recon", pageData{Title: "Recon", Nav: "recon", Data: reconData{
+		Workers: workers, Online: online, OutputDir: dir, Jobs: rows, StatusCounts: counts,
+		Pager:  newPager(r, perPage, total),
+		Status: status, Programs: programs, ProgramPager: newPagerParam(r, "pp", programsPerPage, programTotal),
+		ProgramQuery: pq, Queueable: queueable, Next: r.URL.RequestURI(),
+	}})
+}
+
+var reconStatuses = []string{store.ReconQueued, store.ReconRunning, store.ReconDone, store.ReconFailed, store.ReconCanceled}
+
+func (s *server) reconWorkers(ctx context.Context) ([]reconWorkerView, bool, string, error) {
+	workers, err := s.Store.ReconWorkers(ctx)
+	if err != nil {
+		return nil, false, "", err
+	}
+	out := make([]reconWorkerView, 0, len(workers))
+	online, dir := false, ""
+	for _, wrk := range workers {
+		on := time.Since(wrk.LastSeenAt) < reconWorkerOnline
+		online = online || on
+		if dir == "" && wrk.OutputDir != "" {
+			dir = wrk.OutputDir
+		}
+		out = append(out, reconWorkerView{ReconWorker: wrk, Online: on})
+	}
+	return out, online, dir, nil
+}
+
+func (s *server) reconJob(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusNotFound, "Recon is only on your own HuntDeck.")
+		return
+	}
+	id, ok := parseID(r.PathValue("id"))
+	if !ok {
+		s.renderError(w, r, http.StatusNotFound, "No such recon job.")
+		return
+	}
+	ctx := r.Context()
+	job, err := s.Store.ReconJob(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		s.renderError(w, r, http.StatusNotFound, "No such recon job.")
+		return
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	const perPage = 500
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	results, total, err := s.Store.ReconResults(ctx, id, q, perPage, (pageFrom(r)-1)*perPage)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	const probePerPage = 100
+	hq := strings.TrimSpace(r.URL.Query().Get("hq"))
+	rq := probeCut(r.URL.Query().Get("rq"), 200)
+	useRegex := r.URL.Query().Get("regex") != ""
+	sortKey := r.URL.Query().Get("sort")
+	if !probeSortKey(sortKey) {
+		sortKey = "status"
+	}
+	sortDir := "asc"
+	if r.URL.Query().Get("dir") == "desc" {
+		sortDir = "desc"
+	}
+	// The probe's whole list is loaded so its responses can be searched and
+	// its columns sorted, then one page is taken from it.
+	probeClass := strings.TrimSpace(r.URL.Query().Get("class"))
+	if !probeClassKey(probeClass) {
+		probeClass = ""
+	}
+	capturedOnly := r.URL.Query().Get("captured") != ""
+	probes, _, err := s.Store.ReconProbeLines(ctx, id, hq, recon.MaxProbeLines, 0)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	respErr, truncated := "", false
+	if rq != "" {
+		switch {
+		case s.ReconFiles == "":
+			respErr = "Stored responses aren't available here: mount the worker's output directory (HUNTDECK_RECON_FILES) to search them."
+			probes = nil
+		default:
+			matches, cut, err := s.searchProbeResponses(job, probes, rq, useRegex)
+			switch {
+			case errors.Is(err, errBadProbeRegex):
+				respErr = "That isn't a valid regular expression: " + strings.TrimPrefix(err.Error(), errBadProbeRegex.Error()+": ")
+				probes = nil
+			case err != nil:
+				s.serverError(w, r, err)
+				return
+			default:
+				probes, truncated = matches, cut
+			}
+		}
+	}
+	// Chip counts are taken before the chips narrow the list, so they show
+	// what each filter would leave.
+	classCounts := map[string]int{}
+	for _, p := range probes {
+		classCounts[probeClassOf(p.Status)]++
+	}
+	capturedCount := 0
+	for _, p := range probes {
+		if p.Screenshot != "" {
+			capturedCount++
+		}
+	}
+	probeAll := len(probes)
+	classChips := make([]probeClassChip, 0, 6)
+	for _, k := range []string{"2", "3", "4", "5", "1", "none"} {
+		if classCounts[k] == 0 {
+			continue
+		}
+		label := k + "xx"
+		if k == "none" {
+			label = "No status"
+		}
+		classChips = append(classChips, probeClassChip{Key: k, Label: label, Count: classCounts[k], On: probeClass == k})
+	}
+	if probeClass != "" {
+		probes = slices.DeleteFunc(probes, func(p store.ReconProbe) bool { return probeClassOf(p.Status) != probeClass })
+	}
+	if capturedOnly {
+		probes = slices.DeleteFunc(probes, func(p store.ReconProbe) bool { return p.Screenshot == "" })
+	}
+	sortProbes(probes, sortKey, sortDir)
+	probeTotal := len(probes)
+	offset := min((pageParam(r, "hpage")-1)*probePerPage, len(probes))
+	probes = probes[offset:min(offset+probePerPage, len(probes))]
+	probeLines := make([]reconProbeView, 0, len(probes))
+	for _, p := range probes {
+		v := reconProbeView{Seq: p.Seq, URL: p.URL, Status: p.Status, Class: probeStatusClass(p.Status),
+			Port:  probePort(p.URL),
+			Title: p.Title, Length: p.Length, Server: p.Server, CNAME: p.CNAME, IP: p.IP,
+			Tech: p.Tech, Location: p.Location}
+		if s.ReconFiles != "" {
+			if _, ok := s.probeShotPath(job, p); ok {
+				v.ShotURL = "/recon/" + r.PathValue("id") + "/probe/" + strconv.Itoa(p.Seq) + "/shot"
+			}
+			if _, ok := s.probeResponsePath(job, p); ok {
+				v.RespURL = "/recon/" + r.PathValue("id") + "/probe/" + strconv.Itoa(p.Seq) + "/response"
+			}
+		}
+		probeLines = append(probeLines, v)
+	}
+	_, findings, err := s.Store.ReconFindings(ctx, job.ProgramID, "", 0, 0)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.render(w, r, http.StatusOK, "reconjob", pageData{Title: "Recon: " + job.Program.Name, Nav: "recon", Data: reconJobData{
+		Job: *job, Results: results, Total: total, Pager: newPager(r, perPage, total), Query: q,
+		ProbeLines: probeLines, ProbeTotal: probeTotal, ProbePager: newPagerParam(r, "hpage", probePerPage, probeTotal),
+		ProbeQuery: hq, RespQuery: rq, ProbeRegex: useRegex, RespError: respErr, RespTruncated: truncated,
+		ProbeClass: probeClass, ClassChips: classChips, CapturedOnly: capturedOnly, CapturedCount: capturedCount,
+		ProbeTotalAll:   probeAll,
+		ProbeSearchable: job.ProbeCount > 0 && s.ReconFiles != "",
+		SortKey:         sortKey, SortDir: sortDir, ProbeDownloadURL: "/recon/" + r.PathValue("id") + "/probe.txt",
+		ProgramFound: findings, DownloadURL: "/recon/" + r.PathValue("id") + "/results.txt",
+		probePath: "/recon/" + r.PathValue("id"), probeQuery: r.URL.Query(),
+	}})
+}
+
+// reconDownload streams one run's results as plain text.
+func (s *server) reconDownload(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		http.NotFound(w, r)
+		return
+	}
+	id, ok := parseID(r.PathValue("id"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	job, err := s.Store.ReconJob(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+reconFileName(job)+`.txt"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_ = s.Store.EachReconResult(r.Context(), id, func(v string) error {
+		_, err := io.WriteString(w, v+"\n")
+		return err
+	})
+}
+
+// programSubdomains streams every subdomain found for a program.
+func (s *server) programSubdomains(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		http.NotFound(w, r)
+		return
+	}
+	p, ok := s.reconProgram(w, r)
+	if !ok {
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+reconSlug(p.Platform+"-"+p.Handle)+`-subdomains.txt"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_ = s.Store.EachReconFinding(r.Context(), p.ID, func(v string) error {
+		_, err := io.WriteString(w, v+"\n")
+		return err
+	})
+}
+
+// reconProgram loads the program in the request's path, answering the
+// error itself when it can't be shown.
+func (s *server) reconProgram(w http.ResponseWriter, r *http.Request) (*store.ProgramDetail, bool) {
+	p, err := s.Store.Program(r.Context(), canonicalPlatform(r.PathValue("platform")), r.PathValue("handle"))
+	if errors.Is(err, store.ErrNotFound) {
+		s.renderError(w, r, http.StatusNotFound, "No such program.")
+		return nil, false
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return nil, false
+	}
+	return p, true
+}
+
+// programRecon builds a program's Subdomains tab.
+func (s *server) programRecon(ctx context.Context, p *store.ProgramDetail, r *http.Request) (*programReconView, error) {
+	workers, online, dir, err := s.reconWorkers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	jobs, total, err := s.Store.ReconJobs(ctx, store.ReconJobFilter{ProgramID: p.ID, Limit: 20})
+	if err != nil {
+		return nil, err
+	}
+	const perPage = 100
+	q := strings.TrimSpace(r.URL.Query().Get("rq"))
+	findings, found, err := s.Store.ReconFindings(ctx, p.ID, q, perPage, (pageFrom(r)-1)*perPage)
+	if err != nil {
+		return nil, err
+	}
+	view := &programReconView{Workers: workers, Online: online, OutputDir: dir, Jobs: jobs, JobsTotal: total,
+		Findings: findings, Total: found, Query: q, Pager: newPager(r, perPage, found),
+		ExportURL: "/programs/" + p.Platform + "/" + p.Handle + "/subdomains.txt", DownloadOn: found > 0}
+	return view, nil
+}
+
+// reconStart queues enumerations from the dashboard's forms.
+func (s *server) reconStart(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderError(w, r, http.StatusBadRequest, "Bad form.")
+		return
+	}
+	next := safeReconNext(r.FormValue("next"))
+	var created, active int
+	var err error
+	if r.FormValue("all") != "" {
+		// One button for every open program with a domain to enumerate: a
+		// whole-program run each, since the worker and the results are
+		// per program.
+		created, active, _, err = s.queueAllRecon(r.Context(), strings.TrimSpace(r.FormValue("pq")))
+	} else {
+		target := strings.TrimSpace(r.FormValue("target"))
+		assetType := strings.TrimSpace(r.FormValue("asset_type"))
+		kind := strings.TrimSpace(r.FormValue("kind"))
+		var keys []store.ProgramKey
+		for _, v := range r.Form["programs"] {
+			if k, ok := parseReconKey(v); ok && !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+		if len(keys) == 0 {
+			if k, ok := parseReconKey(r.FormValue("program")); ok {
+				keys = append(keys, k)
+			}
+		}
+		if len(keys) == 0 || len(keys) > 500 {
+			redirectRecon(w, r, next, "err=recon-program")
+			return
+		}
+		created, active, _, err = s.queueRecon(r.Context(), keys, target, assetType, kind)
+	}
+	if err != nil {
+		s.Log.Error("queue recon", "err", err)
+		redirectRecon(w, r, next, "err=recon-failed")
+		return
+	}
+	switch {
+	case created > 0:
+		redirectRecon(w, r, next, "msg=recon-queued")
+	case active > 0:
+		redirectRecon(w, r, next, "err=recon-active")
+	default:
+		redirectRecon(w, r, next, "err=recon-none")
+	}
+}
+
+// reconCancel stops a queued or running job.
+func (s *server) reconCancel(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
+		return
+	}
+	id, ok := parseID(r.PathValue("id"))
+	if !ok {
+		s.renderError(w, r, http.StatusNotFound, "No such recon job.")
+		return
+	}
+	err := s.Store.CancelReconJob(r.Context(), id)
+	switch {
+	case err == nil:
+		if job, err := s.Store.ReconJob(r.Context(), id); err == nil {
+			s.pruneReconRuns(r.Context(), job.ProgramID)
+		}
+		redirectRecon(w, r, "/recon/"+r.PathValue("id"), "msg=recon-canceled")
+	case errors.Is(err, store.ErrReconNotRunning):
+		redirectRecon(w, r, "/recon/"+r.PathValue("id"), "err=recon-not-running")
+	case errors.Is(err, store.ErrNotFound):
+		s.renderError(w, r, http.StatusNotFound, "No such recon job.")
+	default:
+		s.serverError(w, r, err)
+	}
+}
+
+// newReconJobRow adds a job's duration and whether it can be queued again.
+func newReconJobRow(j store.ReconJob) reconJobRow {
+	row := reconJobRow{ReconJob: j}
+	switch j.Status {
+	case store.ReconCanceled, store.ReconDone, store.ReconFailed:
+		row.Again = true
+	}
+	var d time.Duration
+	switch {
+	case j.StartedAt != nil && j.FinishedAt != nil:
+		d = j.FinishedAt.Sub(*j.StartedAt)
+	case j.StartedAt != nil && j.Status == store.ReconRunning:
+		d = time.Since(*j.StartedAt)
+	}
+	if d > 0 {
+		if d < time.Second {
+			d = time.Second
+		}
+		row.Elapsed = humanDuration(d)
+	}
+	return row
+}
+
+// reconAgain queues the same program (and target, for a target run) again,
+// once its previous run has finished.
+func (s *server) reconAgain(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
+		return
+	}
+	id, ok := parseID(r.PathValue("id"))
+	if !ok {
+		s.renderError(w, r, http.StatusNotFound, "No such recon job.")
+		return
+	}
+	ctx := r.Context()
+	job, err := s.Store.ReconJob(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		s.renderError(w, r, http.StatusNotFound, "No such recon job.")
+		return
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if job.Status == store.ReconQueued || job.Status == store.ReconRunning {
+		redirectRecon(w, r, "/recon", "err=recon-active")
+		return
+	}
+	target := ""
+	if job.Kind == store.ReconTargetJob {
+		target = job.Target
+	}
+	active, err := s.Store.HasActiveReconJob(ctx, job.ProgramID, job.Kind, target)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if active {
+		redirectRecon(w, r, "/recon", "err=recon-active")
+		return
+	}
+	if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: job.ProgramID, Kind: job.Kind,
+		Target: job.Target, TargetKind: job.TargetKind, Targets: job.Targets}); err != nil {
+		s.Log.Error("queue recon again", "err", err, "job", job.ID)
+		redirectRecon(w, r, "/recon", "err=recon-failed")
+		return
+	}
+	redirectRecon(w, r, "/recon", "msg=recon-queued")
+}
+
+// reconForgetWorker removes an offline worker's row. A worker that checks in
+// again under the same name is listed again, so this only drops a machine
+// that no longer runs.
+func (s *server) reconForgetWorker(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusNotFound, "Recon is only on your own HuntDeck.")
+		return
+	}
+	name := strings.TrimSpace(r.PathValue("name"))
+	ctx := r.Context()
+	workers, _, _, err := s.reconWorkers(ctx)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	for _, wrk := range workers {
+		if wrk.Name != name {
+			continue
+		}
+		// An online worker would be back with its next heartbeat within
+		// seconds; asking for it to stop first avoids the confusion.
+		if wrk.Online {
+			redirectRecon(w, r, "/recon", "err=recon-worker-online")
+			return
+		}
+		break
+	}
+	ok, err := s.Store.ForgetReconWorker(ctx, name)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if !ok {
+		redirectRecon(w, r, "/recon", "err=recon-worker-gone")
+		return
+	}
+	redirectRecon(w, r, "/recon", "msg=recon-worker-forgotten")
+}
+
+// pruneReconRuns keeps a program's newest s.ReconKeep runs after one
+// finishes, so its jobs list matches the files the worker kept. A failure is
+// logged, not returned: the run itself is already saved.
+func (s *server) pruneReconRuns(ctx context.Context, programID int64) {
+	if s.ReconKeep <= 0 {
+		return
+	}
+	if err := s.Store.PruneReconJobs(ctx, programID, s.ReconKeep); err != nil && ctx.Err() == nil {
+		s.Log.Warn("prune old recon runs", "program_id", programID, "err", err)
+	}
+}
+
+// queueRecon creates one job per program: the target's own domains when
+// target is set, else the program's whole in-scope scope.
+func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target, assetType, kind string) (created, active, invalid int, err error) {
+	for _, k := range keys {
+		p, err := s.Store.Program(ctx, k.Platform, k.Handle)
+		if errors.Is(err, store.ErrNotFound) {
+			invalid++
+			continue
+		}
+		if err != nil {
+			return created, active, invalid, err
+		}
+		if p.RemovedAt != nil || p.State != "open" {
+			invalid++
+			continue
+		}
+		allowed := programReconAllowed(p)
+		if target != "" {
+			domains := exactReconDomains(assetType, kind, target)
+			domains = slices.DeleteFunc(domains, func(d string) bool { return !allowed[d] })
+			if len(domains) == 0 {
+				invalid++
+				continue
+			}
+			running, err := s.Store.HasActiveReconJob(ctx, p.ID, store.ReconTargetJob, strings.Join(domains, ","))
+			if err != nil {
+				return created, active, invalid, err
+			}
+			if running {
+				active++
+				continue
+			}
+			if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: p.ID, Kind: store.ReconTargetJob,
+				Target: strings.Join(domains, ","), TargetKind: kind, Targets: domains}); err != nil {
+				return created, active, invalid, err
+			}
+			created++
+			continue
+		}
+		domains := programReconDomains(p)
+		if len(domains) == 0 {
+			invalid++
+			continue
+		}
+		running, err := s.Store.HasActiveReconJob(ctx, p.ID, store.ReconProgramJob, "")
+		if err != nil {
+			return created, active, invalid, err
+		}
+		if running {
+			active++
+			continue
+		}
+		if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: p.ID, Kind: store.ReconProgramJob,
+			Targets: domains}); err != nil {
+			return created, active, invalid, err
+		}
+		created++
+	}
+	return created, active, invalid, nil
+}
+
+// queueAllRecon queues one whole-program run for every open program with a
+// domain to enumerate, matching q. scopePrograms already carries the
+// programs' targets, so this doesn't load each program's page; the jobs go
+// in one transaction.
+func (s *server) queueAllRecon(ctx context.Context, q string) (created, active, invalid int, err error) {
+	programs, err := s.Store.ReconScopes(ctx, q)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	running, err := s.Store.ActiveReconPrograms(ctx)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	jobs := make([]store.ReconJob, 0, len(programs))
+	for _, p := range programs {
+		domains := recon.FromScope(p.Targets)
+		if len(domains) == 0 {
+			invalid++
+			continue
+		}
+		if running[p.ID] {
+			active++
+			continue
+		}
+		jobs = append(jobs, store.ReconJob{ProgramID: p.ID, Kind: store.ReconProgramJob, Targets: domains})
+	}
+	if err := s.Store.CreateReconJobs(ctx, jobs); err != nil {
+		return 0, 0, 0, err
+	}
+	return len(jobs), active, invalid, nil
+}
+
+// programReconDomains are the domains to enumerate for a program's whole
+// in-scope scope: every wildcard's base, domain and URL host, and the
+// registrable domains among them, parents kept over their children.
+func programReconDomains(p *store.ProgramDetail) []string {
+	var targets []scope.Target
+	for _, e := range p.Entries {
+		if e.InScope && e.RemovedAt == nil {
+			targets = append(targets, e.Targets...)
+		}
+	}
+	return recon.FromScope(targets)
+}
+
+// programReconAllowed is every domain a program's in-scope assets name,
+// before ReduceDomains drops children of a listed parent: a URL host stays
+// its own queueable target even when the same program also names its root.
+func programReconAllowed(p *store.ProgramDetail) map[string]bool {
+	allowed := map[string]bool{}
+	for _, e := range p.Entries {
+		if !e.InScope || e.RemovedAt != nil {
+			continue
+		}
+		for _, t := range e.Targets {
+			for _, d := range []string{t.Host, t.Apex} {
+				if d == "" {
+					continue
+				}
+				if n, err := recon.NormalizeDomain(d); err == nil {
+					allowed[n] = true
+				}
+			}
+		}
+	}
+	return allowed
+}
+
+// exactReconDomains turns one chosen target into the domains subfinder
+// should take, without widening it to its parent: a URL host stays that
+// host, and a wildcard loses its "*.", because subfinder refuses it.
+func exactReconDomains(assetType, kind, raw string) []string {
+	at := assetType
+	if at == "" {
+		switch kind {
+		case scope.KindWildcard:
+			at = scope.AssetWildcard
+		case scope.KindURL:
+			at = scope.AssetURL
+		default:
+			at = scope.AssetDomain
+		}
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range scope.Targets(at, raw) {
+		d := t.Host
+		if d == "" {
+			d = t.Apex
+		}
+		if d == "" {
+			continue
+		}
+		if n, err := recon.NormalizeDomain(d); err == nil && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		if d, err := recon.NormalizeDomain(raw); err == nil {
+			out = append(out, d)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func parseReconKey(v string) (store.ProgramKey, bool) {
+	platform, handle, ok := strings.Cut(strings.TrimSpace(v), "/")
+	if !ok || platform == "" || handle == "" || strings.Contains(handle, "/") {
+		return store.ProgramKey{}, false
+	}
+	return store.ProgramKey{Platform: platform, Handle: handle}, true
+}
+
+// safeReconNext keeps a return path on this site.
+func safeReconNext(v string) string {
+	if v == "" || !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") {
+		return "/recon"
+	}
+	return v
+}
+
+func redirectRecon(w http.ResponseWriter, r *http.Request, path, query string) {
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	http.Redirect(w, r, path+sep+query, http.StatusSeeOther)
+}
+
+func parseID(s string) (int64, bool) {
+	var id int64
+	for _, c := range s {
+		if c < '0' || c > '9' || id > 1<<50 {
+			return 0, false
+		}
+		id = id*10 + int64(c-'0')
+	}
+	return id, s != ""
+}
+
+func reconFileName(job *store.ReconJob) string {
+	name := job.Program.Platform + "-" + job.Program.Handle
+	if job.Kind == store.ReconTargetJob && job.Target != "" {
+		name += "-" + job.Target
+	}
+	return reconSlug(name)
+}
+
+func reconSlug(s string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, c := range strings.ToLower(s) {
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' {
+			b.WriteRune(c)
+			lastDash = false
+		} else if !lastDash {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "recon"
+	}
+	return out
+}

@@ -86,6 +86,10 @@ type programData struct {
 	CredsOn   bool
 	CredsHeld int
 	Creds     *credsView
+	// ReconOn: the Subdomains tab shows (recon.go); Recon is it, loaded
+	// only when the tab is open.
+	ReconOn bool
+	Recon   *programReconView
 }
 
 // programTab is one of a program page's tabs.
@@ -98,7 +102,7 @@ type programTab struct {
 }
 
 // programTabs are a program page's tabs, in order.
-var programTabs = []string{"overview", "scope", "credentials", "policy", "stats", "changes", "email", "notes"}
+var programTabs = []string{"overview", "scope", "subdomains", "credentials", "policy", "stats", "changes", "email", "notes"}
 
 const (
 	// disclosuresShown is how many disclosed reports a program page lists.
@@ -145,8 +149,11 @@ func (s *server) program(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, (&url.URL{Path: r.URL.Path, RawQuery: q.Encode()}).String(), http.StatusMovedPermanently)
 		return
 	}
-	d := programData{P: p, Tab: oneOf(tab, programTabs...), MailOn: s.Mail != nil}
+	d := programData{P: p, Tab: oneOf(tab, programTabs...), MailOn: s.Mail != nil, ReconOn: !s.ReadOnly}
 	if d.Tab == "email" && !d.MailOn {
+		d.Tab = "overview"
+	}
+	if d.Tab == "subdomains" && !d.ReconOn {
 		d.Tab = "overview"
 	}
 	if p.State != "open" {
@@ -247,6 +254,12 @@ func (s *server) program(w http.ResponseWriter, r *http.Request) {
 		d.Creds.Checked, d.Creds.Failed = q.Get("checked") != "", q.Get("failed") != ""
 		w.Header().Set("Cache-Control", "no-store") // the values are secrets
 	}
+	if d.Tab == "subdomains" {
+		if d.Recon, err = s.programRecon(ctx, p, r); err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+	}
 	if d.Tab == "overview" {
 		if d.Mine, err = s.programMine(ctx, p); err != nil {
 			s.serverError(w, r, err)
@@ -324,6 +337,13 @@ func (d *programData) tabs() []programTab {
 	out := []programTab{
 		{Key: "overview", Label: "Overview"},
 		{Key: "scope", Label: "Scope", Count: len(d.InScope), Counted: true},
+	}
+	if d.ReconOn {
+		count := 0
+		if d.Recon != nil {
+			count = d.Recon.Total
+		}
+		out = append(out, programTab{Key: "subdomains", Label: "Subdomains", Count: count, Counted: count > 0})
 	}
 	if d.CredsOn {
 		out = append(out, programTab{Key: "credentials", Label: "Credentials", Count: d.CredsHeld, Counted: d.CredsHeld > 0})

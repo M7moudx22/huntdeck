@@ -1,0 +1,82 @@
+{{/* The program page's Subdomains tab: everything the subfinder worker
+   has found for this program, across its runs, and the runs themselves. */}}
+{{define "program-subdomains"}}{{with .Data}}{{$p := .P}}{{with .Recon}}
+<div class="recon">
+<section class="panel recon-worker">
+  <div class="panel-head">
+    <h2>Subdomains</h2>
+    {{if .Online}}<span class="chip recon-on">worker online</span>{{else}}<span class="chip recon-off">worker offline</span>{{end}}
+    <span class="grow"></span>
+    {{if and (not readOnly) (not $p.RemovedAt) (eq $p.State "open")}}
+    <form method="post" action="/recon/start">
+      <input type="hidden" name="program" value="{{$p.Platform}}/{{$p.Handle}}">
+      <input type="hidden" name="next" value="/programs/{{$p.Platform}}/{{$p.Handle}}?tab=subdomains">
+      <button type="submit" class="button" title="Enumerate every in-scope domain of this program with subfinder"><svg class="i"><use href="#i-search"/></svg>Run full program</button>
+    </form>
+    {{end}}
+  </div>
+  {{if .Online}}
+  <p class="muted small">Found by the worker, which saves each run on its own disk under <span class="mono">{{if .OutputDir}}{{.OutputDir}}{{else}}its output directory{{end}}</span>.</p>
+  {{else}}
+  <p class="muted small">No worker is checking in: queued runs wait. Start <span class="mono">scripts/subfinder-worker.py</span> on the machine with subfinder (see <a class="link" href="/recon">Recon</a>).</p>
+  {{end}}
+  <div class="recon-stats">
+    <span><b>{{num .Total}}</b> {{plural .Total "subdomain" "subdomains"}}</span>
+    <span><b>{{num .JobsTotal}}</b> {{plural .JobsTotal "run" "runs"}}</span>
+    {{with .OutputDir}}<span class="muted">Output: <span class="mono">{{.}}</span></span>{{end}}
+  </div>
+  <div class="recon-actions">
+    {{if .DownloadOn}}<a class="button secondary small" href="{{.ExportURL}}"><svg class="i"><use href="#i-download"/></svg>Download all .txt</a>{{end}}
+    <a class="link small" href="/recon">All recon jobs →</a>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>Found subdomains</h2><span class="muted small">across every run, newest sighting first</span></div>
+  <form class="recon-search" method="get" role="search">
+    <input type="hidden" name="tab" value="subdomains">
+    <label class="search sm"><svg class="i"><use href="#i-search"/></svg>
+      <input type="search" name="rq" value="{{.Query}}" placeholder="Filter subdomains" aria-label="Filter subdomains" autocomplete="off" spellcheck="false"></label>
+    <button type="submit" class="button secondary small">Filter</button>
+    {{if .Query}}<a class="link small" href="?tab=subdomains">Clear</a>{{end}}
+  </form>
+  {{if .Findings}}
+  <div class="table-wrap">
+  <table class="fixed recon-results">
+    <thead><tr><th>Subdomain</th><th>First seen</th><th>Last seen</th><th><span class="sr-only">Run</span></th></tr></thead>
+    <tbody>{{range .Findings}}<tr>
+      <td class="mono">{{.Subdomain}}</td>
+      <td class="nowrap" title="{{datetime .FirstSeenAt}}">{{ago .FirstSeenAt}}</td>
+      <td class="nowrap" title="{{datetime .LastSeenAt}}">{{ago .LastSeenAt}}</td>
+      <td class="acts">{{if .LastJobID}}<a class="icon-btn" href="/recon/{{.LastJobID}}" title="Open the run that last found it"><svg class="i"><use href="#i-chev"/></svg></a>{{else}}<span class="zero">—</span>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  </div>
+  {{template "pager" .Pager}}
+  {{else if .Pager.Beyond}}{{template "past-end" .Pager}}
+  {{else if .Query}}<div class="empty-state small">Nothing matches “{{.Query}}”. <a class="link" href="?tab=subdomains">Clear</a></div>
+  {{else}}<div class="empty-state small">Nothing found yet. Run the program, or use the {{if not readOnly}}<a class="link" href="?tab=scope">Scope tab</a>'s search buttons{{else}}Scope tab{{end}} to enumerate one target.</div>{{end}}
+</section>
+
+<section class="panel"{{if .Jobs}} data-recon-live{{end}}>
+  <div class="panel-head"><h2>Runs</h2><span class="muted small">newest first</span></div>
+  {{if .Jobs}}
+  <div class="table-wrap">
+  <table class="fixed recon-jobs">
+    <thead><tr><th>Target</th><th>Status</th><th class="num">Results</th><th>Requested</th><th>Output</th><th><span class="sr-only">Open</span></th></tr></thead>
+    <tbody>{{range .Jobs}}<tr data-recon-job="{{.ID}}">
+      <td class="mono">{{if eq .Kind "program"}}<span title="{{join .Targets ", "}}">whole program</span>{{else}}{{.Target}}{{end}}</td>
+      <td><span class="chip recon-{{.Status}}" data-recon-status>{{.Status}}</span></td>
+      <td class="num" data-recon-count>{{num .ResultCount}}</td>
+      <td class="nowrap" title="{{datetime .RequestedAt}}">{{ago .RequestedAt}}</td>
+      <td class="mono recon-out" data-recon-output>{{if .OutputPath}}<span title="{{.OutputPath}}">{{base .OutputPath}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="acts nowrap"><a class="icon-btn" href="/recon/{{.ID}}" title="Open this run"><svg class="i"><use href="#i-chev"/></svg></a>{{if or (eq .Status "queued") (eq .Status "running")}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/cancel"><button type="submit" class="icon-btn" title="Cancel"><svg class="i"><use href="#i-ban"/></svg></button></form>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  </div>
+  {{if gt .JobsTotal (len .Jobs)}}<p class="muted small">Showing the newest {{num (len .Jobs)}} of {{num .JobsTotal}}. <a class="link" href="/recon">All jobs →</a></p>{{end}}
+  {{else}}<div class="empty-state small">No runs yet.</div>{{end}}
+</section>
+</div>
+<script src="{{static "recon.js"}}" defer></script>
+{{end}}{{end}}{{end}}

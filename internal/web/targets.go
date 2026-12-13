@@ -26,7 +26,8 @@ type targetsData struct {
 	Best      bool // sorted by asset score ("best new targets")
 	AZ        bool // sorted by value rather than newest first
 	Facets    store.TargetFacets
-	Counted   bool // Facets are known (not for best new targets, which scores only some)
+	Counted   bool   // Facets are known (not for best new targets, which scores only some)
+	Next      string // this list's address, for a recon form's return
 	query     url.Values
 }
 
@@ -250,7 +251,7 @@ func (s *server) targets(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, "targets", pageData{Title: "Targets", Nav: "targets", Data: targetsData{
 		Filter: f, KindParam: kindParam, Query: query, Rows: rows, Pager: newPager(r, perPage, total),
 		ExportURL: "/api/v1/targets?" + export.Encode(), Platforms: s.listPlatforms(r.Context()),
-		Added: q.Get("added"), Best: best, AZ: az, Tags: tags, Facets: facets, Counted: !best, query: q,
+		Added: q.Get("added"), Best: best, AZ: az, Tags: tags, Facets: facets, Counted: !best, Next: r.URL.RequestURI(), query: q,
 	}})
 }
 

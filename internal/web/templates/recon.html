@@ -1,0 +1,103 @@
+{{define "topbar-title"}}<h1>Recon</h1>{{end}}
+
+{{/* Subdomain reconnaissance: jobs queued here run on a subfinder worker
+   on the user's own machine, which saves each run's file locally and
+   uploads the lines so they show here. */}}
+{{define "content"}}{{with .Data}}
+<div class="recon">
+<section class="panel recon-worker">
+  <div class="panel-head">
+    <h2>Subfinder worker</h2>
+    {{if .Online}}<span class="chip recon-on">online</span>{{else}}<span class="chip recon-off">offline</span>{{end}}
+  </div>
+  {{if .Online}}
+  <p class="recon-lede">A worker is checking in. Queued jobs run there, and each run is saved on its disk as well as here.</p>
+  {{else}}
+  <p class="recon-lede"><b>No worker is checking in.</b> Start it on the machine with subfinder (WSL, macOS or Linux): jobs wait in the queue until it is running.</p>
+  <pre class="recon-cmd"><code>cd /path/to/huntdeck
+HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></pre>
+  <p class="muted small">Its output goes to <code>$HOME/huntdeck-subdomains/&lt;platform&gt;/&lt;program&gt;/</code> unless you set <code>HUNTDECK_SUBDOMAIN_DIR</code>. See <a class="link" href="/api">the API</a> for the worker's endpoints.</p>
+  {{end}}
+  {{if .Workers}}
+  <div class="table-wrap">
+  <table class="fixed recon-workers">
+    <thead><tr><th>Worker</th><th>Output directory</th><th>Subfinder</th><th>Last seen</th><th class="c-acts"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody>{{range .Workers}}<tr>
+      <td>{{.Name}}{{if .Online}} <span class="chip recon-on">online</span>{{else}} <span class="chip recon-off">offline</span>{{end}}</td>
+      <td class="mono">{{if .OutputDir}}{{.OutputDir}}{{else}}<span class="zero">not reported</span>{{end}}</td>
+      <td class="mono">{{if .Subfinder}}{{.Subfinder}}{{else}}<span class="zero">subfinder</span>{{end}}</td>
+      <td class="nowrap" title="{{datetime .LastSeenAt}}">{{ago .LastSeenAt}}{{if .CurrentJob}} · job #{{.CurrentJob}}{{end}}</td>
+      <td class="acts c-acts">{{if not .Online}}<form method="post" action="/recon/workers/{{.Name}}/forget" data-confirm="Forget {{.Name}}? A worker that checks in again under that name is listed again."><button type="submit" class="secondary small">Forget</button></form>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  </div>
+  {{else if .Online}}<p class="muted small">The worker hasn't sent its details yet.</p>{{end}}
+</section>
+
+<section class="panel"{{if .Jobs}} data-recon-live{{end}}>
+  <div class="panel-head"><h2>Jobs</h2>
+    <span class="recon-filters">{{range $k := (list "queued" "running" "done" "failed" "canceled")}}<a class="fchip{{if eq $.Data.Status $k}} on{{end}}" href="/recon{{if $.Data.Status}}{{if ne $.Data.Status $k}}?status={{$k}}{{end}}{{else}}?status={{$k}}{{end}}">{{$k}} <span class="muted">{{num (index $.Data.StatusCounts $k)}}</span></a>{{end}}{{if .Status}} <a class="link small" href="/recon">all</a>{{end}}</span>
+  </div>
+  {{if .Jobs}}
+  <div class="table-wrap" data-recon-collapse>
+  <table class="fixed recon-jobs">
+    <thead><tr><th>Program</th><th>Target</th><th>Status</th><th class="num">Results</th><th class="num rj-probe">Probed</th><th>Requested</th><th>Output</th><th><span class="sr-only">Open</span></th></tr></thead>
+    <tbody>{{range .Jobs}}<tr data-recon-job="{{.ID}}">
+      <td>{{template "pname" (plink .Program)}}</td>
+      <td class="mono">{{if eq .Kind "program"}}<span title="Every in-scope domain: {{join .Targets ", "}}">whole program</span>{{else}}{{.Target}}{{end}}</td>
+      <td><span class="chip recon-{{.Status}}" data-recon-status>{{.Status}}</span></td>
+      <td class="num" data-recon-count>{{num .ResultCount}}</td>
+      <td class="num rj-probe" data-recon-probe>{{if .ProbeCount}}{{num .ProbeCount}}{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="nowrap" title="{{datetime .RequestedAt}}">{{ago .RequestedAt}}{{if .Elapsed}} <span class="muted small rj-took">· {{.Elapsed}}</span>{{end}}</td>
+      <td class="mono recon-out" data-recon-output>{{if .OutputPath}}<span title="{{.OutputPath}}">{{base .OutputPath}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="acts nowrap"><a class="icon-btn" href="/recon/{{.ID}}" title="Open this run"><svg class="i"><use href="#i-chev"/></svg></a>{{if or (eq .Status "queued") (eq .Status "running")}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/cancel"><button type="submit" class="icon-btn" title="Cancel"><svg class="i"><use href="#i-ban"/></svg></button></form>{{end}}{{if .Again}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/again"><button type="submit" class="icon-btn" title="Queue this program again"><svg class="i"><use href="#i-refresh"/></svg></button></form>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  </div>
+  {{template "pager" .Pager}}
+  {{else if .Pager.Beyond}}{{template "past-end" .Pager}}
+  {{else}}<div class="empty-state small">No jobs yet. Queue one below, or use the Subdomains tab on a program.</div>{{end}}
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>Queue an enumeration</h2></div>
+  <p class="recon-lede">Pick one or more programs, or queue every program at once. With a target, only that target is enumerated; leave it empty for every in-scope domain of the program. A target is checked against the program's in-scope assets, so out-of-scope hosts can't be queued. Every open program is listed: the ones marked <span class="chip">no domains</span> list nothing subfinder can enumerate.</p>
+  <form class="recon-search" method="get" action="/recon" role="search">
+    <label class="search sm"><svg class="i"><use href="#i-search"/></svg>
+      <input type="search" name="pq" value="{{.ProgramQuery}}" placeholder="Filter programs" aria-label="Filter programs" autocomplete="off" spellcheck="false"></label>
+    {{with .Status}}<input type="hidden" name="status" value="{{.}}">{{end}}
+    <button type="submit" class="button secondary small">Filter</button>
+    {{if .ProgramQuery}}<a class="link small" href="/recon">Clear</a>{{end}}
+  </form>
+  {{if .Programs}}
+  <form class="recon-pick" method="post" action="/recon/start">
+    <input type="hidden" name="next" value="{{.Next}}">
+    <input type="hidden" name="pq" value="{{.ProgramQuery}}">
+    <div class="table-wrap" data-recon-collapse>
+    <table class="fixed recon-programs">
+      <thead><tr><th class="rp-pick"><input type="checkbox" data-select-all aria-label="Select every program on this page"></th><th>Program</th><th class="num rp-scope">In scope</th><th class="num rp-finds">Subdomains</th></tr></thead>
+      <tbody>{{range .Programs}}<tr>
+        <td class="rp-pick">{{if .Domains}}<input class="pick" type="checkbox" name="programs" value="{{.Platform}}/{{.Handle}}" aria-label="Choose {{.Name}}">{{else}}<span class="zero" title="This program lists no domain or URL in scope, so subfinder has nothing to enumerate">—</span>{{end}}</td>
+        <td><div class="pn">{{template "ptag" .Platform}}<a class="name" href="/programs/{{.Platform}}/{{.Handle}}?tab=subdomains" title="{{.Name}}">{{.Name}}</a>{{if .Private}} <span class="chip private">private</span>{{end}}{{if ne .State "open"}} <span class="chip {{.State}}">{{.State}}</span>{{end}}{{if not .Domains}} <span class="chip" title="No domain or URL in scope: nothing for subfinder to enumerate">no domains</span>{{end}}</div></td>
+        <td class="num rp-scope">{{num .InScope}}</td>
+        <td class="num rp-finds">{{if .Findings}}{{num .Findings}}{{else}}<span class="zero">—</span>{{end}}</td>
+      </tr>{{end}}</tbody>
+    </table>
+    </div>
+    <div class="selbar" data-selbar hidden><span data-selcount>0 selected</span><span class="grow"></span><span class="muted">Queueing selected makes a whole-program run for each.</span></div>
+    <div class="recon-actions">
+      <label class="recon-target">Target <span class="muted small">optional, for the selected programs</span>
+        <input type="text" name="target" placeholder="example.com or https://app.example.com" autocomplete="off" spellcheck="false" maxlength="2048">
+      </label>
+      <button type="submit" class="button"><svg class="i"><use href="#i-search"/></svg>Queue selected</button>
+      <button type="submit" class="button secondary" name="all" value="1" data-confirm="Queue a whole-program subdomain run, with an HTTP probe, for all {{num .Queueable}} programs that have a domain? Each program gets its own job and the worker runs them one at a time."><svg class="i"><use href="#i-search"/></svg>Queue all {{num .Queueable}} programs</button>
+    </div>
+    <p class="muted small recon-note">An enumeration always subdomain-enumerates, then HTTP-probes what it found with httpx. Queue all makes one job per program ({{num .Queueable}} of the {{num .ProgramPager.Total}} open programs matching the filter have a domain to enumerate); it skips programs with a run already queued or running. It may take a long time for the worker to get through them.</p>
+  </form>
+  {{template "pager" .ProgramPager}}
+  {{else if .ProgramPager.Beyond}}{{template "past-end" .ProgramPager}}
+  {{else}}<div class="empty-state small">No open programs with in-scope assets match. {{if .ProgramQuery}}<a class="link" href="/recon">Clear the filter</a>.{{end}}</div>{{end}}
+</section>
+</div>
+<script src="{{static "recon.js"}}" defer></script>
+{{end}}{{end}}
