@@ -7,6 +7,12 @@ version.
 
 ## Unreleased
 
+- Recon now decides what to enumerate from the target itself, not the
+  platform's asset type. HackerOne (among others) files `*.example.com` as a
+  *URL*, so whole-program runs on programs like Cloudflare or HackerOne listed
+  it as a probe, skipped it for having a `*`, and finished with 0 results.
+  Those wildcards are handed to subfinder again, and their found hosts are
+  probed.
 - The Recon page's **Queue control** panel runs the whole queue: **Stop all**
   cancels every queued and running job and asks the worker to pause (a worker
   that is offline pauses when it next checks in), **Resume all** puts the

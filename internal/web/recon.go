@@ -741,6 +741,17 @@ func (s *server) reconAgain(w http.ResponseWriter, r *http.Request) {
 		redirectRecon(w, r, "/recon", "err=recon-active")
 		return
 	}
+	if job.Kind == store.ReconProgramJob {
+		// Re-read the program's scope: a run queued before a fix (or before
+		// the scope changed) shouldn't repeat its stale targets.
+		if p, err := s.Store.Program(ctx, job.Program.Platform, job.Program.Handle); err == nil {
+			job.Targets, job.Probes = programReconDomains(p), programReconProbes(p)
+		}
+		if len(job.Targets) == 0 && len(job.Probes) == 0 {
+			redirectRecon(w, r, "/recon", "err=recon-none")
+			return
+		}
+	}
 	if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: job.ProgramID, Kind: job.Kind,
 		Target: job.Target, TargetKind: job.TargetKind, Targets: job.Targets, Probes: job.Probes}); err != nil {
 		s.Log.Error("queue recon again", "err", err, "job", job.ID)
@@ -892,9 +903,12 @@ func (s *server) queueAllRecon(ctx context.Context, q string) (created, active, 
 	}
 	jobs := make([]store.ReconJob, 0, len(programs))
 	for _, p := range programs {
+		// Classify by what the target is, not by the platform's asset type:
+		// HackerOne and others file "*.example.com" as a URL, while its
+		// target is a wildcard subfinder must enumerate.
 		var wildcards, rest []scope.Target
 		for _, st := range p.Targets {
-			if st.AssetType == scope.AssetWildcard {
+			if st.Target.Kind == scope.KindWildcard {
 				wildcards = append(wildcards, st.Target)
 			} else {
 				rest = append(rest, st.Target)
@@ -918,25 +932,37 @@ func (s *server) queueAllRecon(ctx context.Context, q string) (created, active, 
 }
 
 // programReconDomains are the domains to enumerate for a program's whole
-// in-scope scope: only wildcard assets name subdomains to find. A listed URL
-// or domain is probed, never widened to its parent.
+// in-scope scope: only wildcard targets name subdomains to find. The target's
+// kind, not the platform's asset type, decides: a "*.example.com" filed as a
+// URL is still a wildcard. A listed URL or domain is probed, never widened to
+// its parent.
 func programReconDomains(p *store.ProgramDetail) []string {
 	var targets []scope.Target
 	for _, e := range p.Entries {
-		if e.InScope && e.RemovedAt == nil && e.AssetType == scope.AssetWildcard {
-			targets = append(targets, e.Targets...)
+		if !e.InScope || e.RemovedAt != nil {
+			continue
+		}
+		for _, t := range e.Targets {
+			if t.Kind == scope.KindWildcard {
+				targets = append(targets, t)
+			}
 		}
 	}
 	return recon.Enumerate(targets)
 }
 
 // programReconProbes are the hosts and URLs httpx probes as listed for a
-// program's whole scope: every in-scope entry that isn't a wildcard.
+// program's whole scope: every in-scope target that isn't a wildcard.
 func programReconProbes(p *store.ProgramDetail) []string {
 	var targets []scope.Target
 	for _, e := range p.Entries {
-		if e.InScope && e.RemovedAt == nil && e.AssetType != scope.AssetWildcard {
-			targets = append(targets, e.Targets...)
+		if !e.InScope || e.RemovedAt != nil {
+			continue
+		}
+		for _, t := range e.Targets {
+			if t.Kind != scope.KindWildcard {
+				targets = append(targets, t)
+			}
 		}
 	}
 	return recon.Probe(targets)
@@ -987,7 +1013,9 @@ func reconTargetHost(raw string) string {
 // exactReconTargets turns one chosen target into what to run for it: a
 // wildcard becomes the domains subfinder enumerates (losing its "*.",
 // because subfinder refuses it), while a domain, URL or IP becomes an httpx
-// probe target as listed. Nothing is widened to its parent.
+// probe target as listed. The target's kind decides, not the asset type the
+// platform filed it under (HackerOne files "*.example.com" as a URL). Nothing
+// is widened to its parent.
 func exactReconTargets(assetType, kind, raw string) (domains, probes []string) {
 	at := assetType
 	if at == "" {
@@ -1003,10 +1031,15 @@ func exactReconTargets(assetType, kind, raw string) (domains, probes []string) {
 			targets = []scope.Target{{Kind: scope.KindDomain, Value: d, Host: d}}
 		}
 	}
-	if at == scope.AssetWildcard {
-		return recon.Enumerate(targets), nil
+	var wild, rest []scope.Target
+	for _, t := range targets {
+		if t.Kind == scope.KindWildcard {
+			wild = append(wild, t)
+		} else {
+			rest = append(rest, t)
+		}
 	}
-	return nil, recon.Probe(targets)
+	return recon.Enumerate(wild), recon.Probe(rest)
 }
 
 func parseReconKey(v string) (store.ProgramKey, bool) {

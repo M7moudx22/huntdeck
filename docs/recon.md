@@ -14,7 +14,9 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
 ## What it does
 
 - **Subfinder only for wildcards.** HuntDeck enumerates subdomains only for
-  assets whose type is **wildcard** (the `*.` entries). A URL, a listed
+  targets that are wildcards (the `*.` entries), judged by the target itself
+  rather than the platform's asset type: HackerOne, for one, files
+  `*.example.com` as a *URL*, and it is still enumerated. A URL, a listed
   domain or an IP is never widened to its parent: it is probed with httpx as
   written. A wildcard is handed to subfinder without its `*.`, which
   subfinder refuses.

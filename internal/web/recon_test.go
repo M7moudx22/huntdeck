@@ -14,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mdpsec/huntdeck/internal/platform"
+	"github.com/mdpsec/huntdeck/internal/scope"
 	"github.com/mdpsec/huntdeck/internal/store"
+	"github.com/mdpsec/huntdeck/internal/syncer"
 )
 
 // doJSON sends a JSON body, as the worker does.
@@ -707,6 +710,41 @@ func TestReconRunAllOneAtATime(t *testing.T) {
 	_, body = doJSON(t, e, http.MethodGet, "/recon/control.json", nil)
 	if err := json.Unmarshal([]byte(body), &control); err != nil || control.Serial || control.Total != 0 {
 		t.Fatalf("control after reset = %s", body)
+	}
+}
+
+// A platform may file "*.example.com" as a URL (HackerOne does): the target's
+// kind still makes it a wildcard to enumerate, not a host to probe.
+func TestReconWildcardFiledAsURL(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.fake.SetScope("acme", platform.ScopeEntry{PlatformID: "1", InScope: true,
+		AssetType: scope.AssetURL, Identifier: "*.acme.example", BountyEligible: true})
+	if _, err := e.syncer.Poll(context.Background(), e.fake, syncer.Options{Mode: syncer.ModeFull, Trigger: "manual"}); err != nil {
+		t.Fatal(err)
+	}
+	if domains, probes := exactReconTargets(scope.AssetURL, scope.KindURL, "*.acme.example"); len(domains) != 1 ||
+		domains[0] != "acme.example" || len(probes) != 0 {
+		t.Errorf("exact target = %v, %v; want [acme.example] and no probes", domains, probes)
+	}
+
+	c := e.client()
+	if res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"programs": {"fake/acme"}, "next": {"/recon"}}, nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("queue = %d", res.StatusCode)
+	}
+	_, body := doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs?limit=100", nil)
+	var list apiReconJobListJSON
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatal(err)
+	}
+	var job *apiReconJob
+	for i := range list.Jobs {
+		if list.Jobs[i].Program.Handle == "acme" {
+			job = &list.Jobs[i]
+		}
+	}
+	if job == nil || len(job.Targets) != 1 || job.Targets[0] != "acme.example" || len(job.Probes) != 0 {
+		t.Fatalf("job = %+v; want acme.example enumerated and nothing probed", job)
 	}
 }
 
