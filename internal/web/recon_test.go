@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -745,6 +746,34 @@ func TestReconWildcardFiledAsURL(t *testing.T) {
 	}
 	if job == nil || len(job.Targets) != 1 || job.Targets[0] != "acme.example" || len(job.Probes) != 0 {
 		t.Fatalf("job = %+v; want acme.example enumerated and nothing probed", job)
+	}
+}
+
+// A whole-program run is built from the program's scope, whatever types the
+// platform filed its entries under: every in-scope wildcard is enumerated,
+// every in-scope URL, domain and IP is probed, and out-of-scope entries and
+// CIDR ranges name nothing to run.
+func TestReconProgramFollowsScope(t *testing.T) {
+	t.Parallel()
+	entry := func(inScope bool, assetType, id string) store.EntryView {
+		return store.EntryView{InScope: inScope, AssetType: assetType, Identifier: id,
+			Targets: scope.Targets(assetType, id)}
+	}
+	p := &store.ProgramDetail{Entries: []store.EntryView{
+		entry(true, scope.AssetWildcard, "*.acme.example"),
+		entry(true, scope.AssetWildcard, "*.mouv.acme.example"), // covered by *.acme.example
+		entry(true, scope.AssetURL, "*.globex.example"),         // a wildcard filed as a URL
+		entry(true, scope.AssetURL, "https://initech.example/app"),
+		entry(true, scope.AssetDomain, "umbrella.example"),
+		entry(true, scope.AssetIP, "203.0.113.9"),
+		entry(true, scope.AssetCIDR, "192.0.2.0/24"),         // no single host to probe
+		entry(false, scope.AssetWildcard, "*.hooli.example"), // out of scope
+		entry(false, scope.AssetURL, "https://admin.acme.example/login"),
+	}}
+	if domains, probes := programReconDomains(p), programReconProbes(p); !slices.Equal(domains,
+		[]string{"acme.example", "globex.example"}) ||
+		!slices.Equal(probes, []string{"203.0.113.9", "https://initech.example/app", "umbrella.example"}) {
+		t.Errorf("program run = %v, %v; want the in-scope wildcards enumerated and the rest probed", domains, probes)
 	}
 }
 

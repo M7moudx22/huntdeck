@@ -131,9 +131,10 @@ func Enumerate(targets []scope.Target) []string {
 }
 
 // MaxProbeTargets bounds the hosts and URLs handed to httpx directly from a
-// program's scope. It's well above any real program's scope; a larger list
-// would only make a job's upload unwieldy.
-const MaxProbeTargets = 10000
+// program's scope. It's above the largest real scope HuntDeck has seen (some
+// ten thousand entries); a larger list would only make a job's claim and
+// upload unwieldy.
+const MaxProbeTargets = 50000
 
 // Probe returns the hosts and URLs httpx should probe for the scope entries
 // the caller passes (everything but wildcards, whose found subdomains are

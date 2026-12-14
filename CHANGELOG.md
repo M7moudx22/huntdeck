@@ -13,6 +13,9 @@ version.
   it as a probe, skipped it for having a `*`, and finished with 0 results.
   Those wildcards are handed to subfinder again, and their found hosts are
   probed.
+- A whole-program run's probe list now holds up to 50,000 in-scope hosts and
+  URLs (was 10,000), so programs with a scope in the thousands are probed in
+  full rather than losing the tail.
 - The Recon page's **Queue control** panel runs the whole queue: **Stop all**
   cancels every queued and running job and asks the worker to pause (a worker
   that is offline pauses when it next checks in), **Resume all** puts the
