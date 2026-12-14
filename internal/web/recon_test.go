@@ -527,12 +527,18 @@ func TestReconQueueAll(t *testing.T) {
 	if list.Total != 2 {
 		t.Fatalf("queue all made %d jobs; want one per program", list.Total)
 	}
+	_, body = doJSON(t, e, http.MethodGet, "/recon/control.json", nil)
+	var control reconControlJSON
+	if err := json.Unmarshal([]byte(body), &control); err != nil || control.Queueable != list.Total {
+		t.Errorf("control = %s; want queueable to match the jobs queue all makes", body)
+	}
 	for _, j := range list.Jobs {
 		if j.Kind != "program" {
 			t.Errorf("job %+v isn't a whole-program run", j)
 		}
-		if j.Program.Handle == "evil" && (len(j.Targets) != 0 || len(j.Probes) != 1 || j.Probes[0] != "app.evil.example") {
-			t.Errorf("evil job = %+v; want its URL probed without enumeration", j)
+		if j.Program.Handle == "evil" && (len(j.Targets) != 0 || len(j.Probes) != 1 ||
+			j.Probes[0] != "app.evil.example" || !slices.Equal(j.CIDRs, []string{"192.0.2.0/24"})) {
+			t.Errorf("evil job = %+v; want its URL probed and its range for the worker", j)
 		}
 	}
 	// Clicking it again while both wait makes no duplicates.

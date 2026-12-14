@@ -908,14 +908,14 @@ func (s *Store) EachReconProbeLine(ctx context.Context, jobID int64, fn func(str
 	return rows.Err()
 }
 
-// reconDomainExists is the SQL that says a program has an in-scope host or
-// URL: something subfinder can enumerate (a wildcard) or httpx can probe
-// (a domain, URL or IP). Both the picker's count and its rows use it, so
-// they always agree.
+// reconDomainExists is the SQL that says a program has something in scope a
+// run can use: a wildcard subfinder enumerates, a domain, URL or IP httpx
+// probes, or an IP range the worker expands. Both the picker's count and its
+// rows use it, so they always agree.
 const reconDomainExists = `EXISTS (
 	SELECT 1 FROM scope_entries e JOIN scope_targets t ON t.scope_entry_id = e.id
 	WHERE e.program_id = p.id AND e.in_scope = 1 AND e.removed_at IS NULL
-		AND t.kind IN ('wildcard', 'domain', 'url', 'ip') AND t.host <> '')`
+		AND (t.kind = 'cidr' OR (t.kind IN ('wildcard', 'domain', 'url', 'ip') AND t.host <> '')))`
 
 // reconIDsWhere adds an IN clause for the given program IDs.
 func reconIDsWhere(column string, ids []int64) (string, []any) {
