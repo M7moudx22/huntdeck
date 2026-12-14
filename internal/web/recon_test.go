@@ -634,6 +634,20 @@ func TestReconStopResumeAndPurge(t *testing.T) {
 		t.Fatalf("heartbeat after purge = %d %s", res.StatusCode, body)
 	}
 
+	// Queueing something while stopped clears the stop, so the click runs it.
+	if res, _ := e.do(c, http.MethodPost, "/recon/stop", nil, nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("second stop = %d", res.StatusCode)
+	}
+	res, _ = e.do(c, http.MethodPost, "/recon/start", url.Values{"all": {"1"}}, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?msg=recon-queued" {
+		t.Fatalf("queue after stop = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	reply = apiReconHeartbeatReplyJSON{}
+	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/worker", apiReconHeartbeatJSON{Name: "wsl"})
+	if res.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &reply) != nil || reply.Stop {
+		t.Fatalf("heartbeat after queueing = %d %s", res.StatusCode, body)
+	}
+
 	// A read-only copy has no queue to control.
 	ro := newTestEnv(t, func(d *Deps) { d.ReadOnly = true })
 	for _, path := range []string{"/recon/stop", "/recon/resume", "/recon/purge"} {
