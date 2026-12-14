@@ -1319,6 +1319,12 @@ def main():
     clean_stale_batches()
     heartbeat(force=True, restarted=True)
     while not _stop:
+        if _purge and _purge != _last_purge:
+            token = _purge
+            purge_output()
+            _last_purge = token
+            heartbeat(force=True, purged=token)
+            continue
         if _pause:
             # The queue was stopped from the Recon page. Keep checking in so
             # the page shows the worker online, and carry on when Resume
@@ -1327,12 +1333,6 @@ def main():
             if _pause:
                 time.sleep(INTERVAL)
                 continue
-        if _purge and _purge != _last_purge:
-            token = _purge
-            purge_output()
-            _last_purge = token
-            heartbeat(force=True, purged=token)
-            continue
         jobs, claim_ok = claim_jobs()
         if not jobs:
             heartbeat()
