@@ -1275,16 +1275,22 @@ def run_batch(jobs):
 
 def purge_output():
     """Delete everything this worker saved under its output directory: every
-    program's runs, screenshots, responses and latest copies, plus any batch
-    scratch directory. The directory itself stays, so the next run recreates
-    what it needs. HuntDeck asks for this from the Recon page; a running batch
-    is finished (or stopped) first, so nothing is deleted while it is being
-    written."""
+    program's runs, screenshots, responses and latest copies. The directory
+    itself stays, so the next run recreates what it needs, and a batch's
+    `.batch-*` scratch directory is left to its own cleanup in case another
+    worker is using it. HuntDeck asks for this from the Recon page; a running
+    batch is finished (or stopped) first, so nothing is deleted while it is
+    being written."""
     if not OUT_DIR.exists():
         log(f"nothing to delete: {OUT_DIR} doesn't exist")
         return
     removed = 0
     for path in OUT_DIR.iterdir():
+        if path.name.startswith(".batch-"):
+            # A batch's scratch directory belongs to a run in progress (this
+            # worker's, or another worker's on a shared output directory);
+            # its own cleanup removes it.
+            continue
         try:
             if path.is_symlink() or not path.is_dir():
                 path.unlink()
