@@ -649,6 +649,7 @@ var flashMessages = map[string]string{
 	"report-deleted":         "Report deleted.",
 	"invite-accepting":       "Accepting: the platform is slow to answer (it may be signing in). Refresh in a minute; the program refreshes once it's accepted.",
 	"recon-queued":           "Enumeration queued. A worker picks it up as soon as it checks in (usually seconds); this page updates itself.",
+	"recon-all-active":       "Every program that matches already has a run queued or running. The worker is working through them; Stop all or Delete all jobs above starts the queue over.",
 	"recon-reset":            "Every recon job, probed host and subdomain is deleted. The worker's files stay on its disk: Delete saved files removes those too.",
 	"recon-stopped":          "Queue stopped: every queued and running job is canceled, and the worker pauses after the request it is on. Resume all puts the canceled jobs back in the queue.",
 	"recon-resumed":          "Queue resumed: canceled jobs are queued again and the worker carries on with the oldest one.",

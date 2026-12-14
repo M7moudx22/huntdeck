@@ -527,7 +527,7 @@ func TestReconQueueAll(t *testing.T) {
 	}
 	// Clicking it again while both wait makes no duplicates.
 	res, _ = e.do(c, http.MethodPost, "/recon/start", url.Values{"all": {"1"}}, nil)
-	if got := res.Header.Get("Location"); got != "/recon?err=recon-active" {
+	if got := res.Header.Get("Location"); got != "/recon?msg=recon-all-active" {
 		t.Errorf("second queue all = %q", got)
 	}
 }

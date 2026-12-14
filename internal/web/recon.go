@@ -409,9 +409,10 @@ func (s *server) reconStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := safeReconNext(r.FormValue("next"))
+	all := r.FormValue("all") != ""
 	var created, active int
 	var err error
-	if r.FormValue("all") != "" {
+	if all {
 		// One button for every open program with a domain to enumerate: a
 		// whole-program run each, since the worker and the results are
 		// per program.
@@ -453,6 +454,10 @@ func (s *server) reconStart(w http.ResponseWriter, r *http.Request) {
 		}
 		redirectRecon(w, r, next, "msg=recon-queued")
 	case active > 0:
+		if all {
+			redirectRecon(w, r, next, "msg=recon-all-active")
+			return
+		}
 		redirectRecon(w, r, next, "err=recon-active")
 	default:
 		redirectRecon(w, r, next, "err=recon-none")
