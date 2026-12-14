@@ -1,7 +1,8 @@
 # Subdomain reconnaissance
 
-HuntDeck can queue subdomain enumerations and show what they found. The
-work itself runs on the machine that has [`subfinder`][subfinder] and
+HuntDeck can queue reconnaissance runs and show what they found: subdomain
+enumeration for wildcard assets, and an HTTP probe of every URL, domain and
+IP in scope. The work itself runs on the machine that has [`subfinder`][subfinder] and
 [`httpx`][httpx]: HuntDeck has no outbound call of its own for it, and the
 worker needs no credentials or token. That makes it fit the usual Docker
 install: HuntDeck stays in its container, the worker runs on your WSL host
@@ -12,25 +13,32 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
 
 ## What it does
 
-- **Per target.** A search button beside each in-scope wildcard, domain,
-  root or URL on the Targets page and on a program's Scope tab queues just
-  that target. A wildcard is handed to subfinder without its `*.`, which
-  subfinder refuses; a URL is handed its host.
+- **Subfinder only for wildcards.** HuntDeck enumerates subdomains only for
+  assets whose type is **wildcard** (the `*.` entries). A URL, a listed
+  domain or an IP is never widened to its parent: it is probed with httpx as
+  written. A wildcard is handed to subfinder without its `*.`, which
+  subfinder refuses.
+- **Per target.** A search button beside each in-scope wildcard, domain or
+  URL on the Targets page (and on a program's Scope tab) queues just that
+  target: a wildcard is enumerated, everything else is probed.
 - **Per program.** The **Subdomains** button in a program's header, and
-  **Run full program** on its Subdomains tab, queue every in-scope domain of
-  the program at once.
+  **Run full program** on its Subdomains tab, queue the program at once:
+  subfinder for its wildcard assets, httpx for every URL, domain and IP in
+  scope.
 - **Several programs.** The Recon page (`/recon`) has a program picker with
   checkboxes, a **Select all** box in its header, and an optional target; the
   picker pages through every open program 100 at a time, with Previous / Next
   links, and a filter searches them. **Queue all N programs** makes one
-  whole-program job for every open program with a domain or URL in scope, in
+  whole-program job for every open program with a host or URL in scope, in
   one click (the worker still runs them one at a time). Every open program is
-  listed, including the ones with nothing subfinder can enumerate: they show
-  a **no domains** chip instead of a checkbox, since they list no in-scope
-  domain or URL.
+  listed, including the ones with nothing to run: they show a **no targets**
+  chip instead of a checkbox.
 - **Only what's in scope.** Every target is checked against the program's
-  in-scope assets before a job is made. An out-of-scope host, an IP address,
-  a CIDR range or a host that names nothing the program lists is refused.
+  in-scope assets before a job is made. An out-of-scope host, a CIDR range or
+  a host that names nothing the program lists is refused.
+- **A clean slate.** **Reset recon** on the Recon page (with a confirmation)
+  stops everything and removes every run, probed host and subdomain. The
+  worker's files stay on its disk; its next runs replace them.
 - **Every two weeks.** While a worker is checking in, HuntDeck queues a fresh
   whole-program run for every program **you have scanned before** whose last
   run is older than `HUNTDECK_RECON_RESCAN` (default `336h`, two weeks), so
@@ -42,7 +50,8 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
 
 A job already queued or running for the same program and target is skipped,
 so a second click doesn't run subfinder twice. When a run finishes, the
-worker also probes what it found over HTTP with httpx (see below).
+worker also probes what it found over HTTP with httpx (see below), together
+with the URLs, domains and IPs the job lists for probing.
 
 ## Run the worker
 
@@ -134,17 +143,18 @@ for a month are dropped automatically.
 
 ### HTTP probe
 
-After subfinder finishes, the worker probes the run's subdomains with
-[httpx][httpx] and saves its output beside the run's file:
+After subfinder finishes (and immediately, for a run with no wildcard), the
+worker probes the run's subdomains plus every host and URL the job lists
+directly with [httpx][httpx], and saves its output beside the run's file:
 
 ```sh
 httpx -td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location \
   -l <run>_subs.txt -o <run>_subs_httpx.txt -oa
 ```
 
-The list goes in with `-l`; when a run found a single subdomain, the worker
-hands it to `-u` instead. In a batch, every host the whole batch found goes
-into one `-l` list, and the answers are split back to each program. The
+The combined host list (found subdomains and direct probe targets) goes in
+with `-l`. In a batch, every host the whole batch found or lists goes into
+one `-l` list, and the answers are split back to each program. The
 defaults are `HUNTDECK_HTTPX_ARGS`; replace them with your own flags if you
 want different fields. `-oa` also writes JSON, CSV
 and Markdown copies beside the text file; the dashboard reads the JSON for the
@@ -273,12 +283,13 @@ for several it writes a target list and runs `subfinder -dL <list> … -o
 <file>`.
 
 When several jobs are queued, the worker claims a batch of them (20 jobs or
-100 domains by default, whichever comes first), puts **all** their domains in
-one `-dL` list, runs subfinder once, then probes every host the batch found in
-one `httpx … -l` run. It splits the hosts back to each job (program) whose
-target is the host or one of its parents, and uploads each job's own files,
-screenshots and probe rows (it captures that job's screenshots first, then
-uploads it). A whole queue therefore takes tens of runs rather
+100 wildcard domains by default, whichever comes first), puts **all** their
+wildcards in one `-dL` list, runs subfinder once, then probes every host the
+batch found plus every direct probe target in one `httpx … -l` run. It splits
+the hosts back to each job (program) whose wildcard target is the host or one
+of its parents, or whose listed URL or host matches, and uploads each job's
+own files, screenshots and probe rows (it captures that job's screenshots
+first, then uploads it). A whole queue therefore takes tens of runs rather
 than one per program, while every program keeps its own page and results. Set
 `HUNTDECK_RECON_BATCH_JOBS=0` to go back to one job per subfinder run, or lower
 `HUNTDECK_RECON_BATCH_DOMAINS` if your sources are slow: the subfinder and

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,7 +48,7 @@ type reconData struct {
 	Programs     []store.ReconProgram
 	ProgramPager pager
 	ProgramQuery string
-	Queueable    int    // open programs with a domain to enumerate
+	Queueable    int    // open programs with a wildcard to enumerate or a host to probe
 	Next         string // where a queued job returns to: this page as it is
 }
 
@@ -470,6 +471,24 @@ func (s *server) reconCancel(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// reconReset stops everything and removes every run and finding: a clean
+// slate for the worker. The files the worker saved stay on its disk; its
+// next run overwrites them.
+func (s *server) reconReset(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
+		return
+	}
+	n, err := s.Store.ResetRecon(r.Context())
+	if err != nil {
+		s.Log.Error("reset recon", "err", err)
+		redirectRecon(w, r, "/recon", "err=recon-failed")
+		return
+	}
+	s.Log.Info("recon reset", "jobs", n)
+	redirectRecon(w, r, "/recon", "msg=recon-reset")
+}
+
 // newReconJobRow adds a job's duration and whether it can be queued again.
 func newReconJobRow(j store.ReconJob) reconJobRow {
 	row := reconJobRow{ReconJob: j}
@@ -533,7 +552,7 @@ func (s *server) reconAgain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: job.ProgramID, Kind: job.Kind,
-		Target: job.Target, TargetKind: job.TargetKind, Targets: job.Targets}); err != nil {
+		Target: job.Target, TargetKind: job.TargetKind, Targets: job.Targets, Probes: job.Probes}); err != nil {
 		s.Log.Error("queue recon again", "err", err, "job", job.ID)
 		redirectRecon(w, r, "/recon", "err=recon-failed")
 		return
@@ -610,13 +629,22 @@ func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target
 		}
 		allowed := programReconAllowed(p)
 		if target != "" {
-			domains := exactReconDomains(assetType, kind, target)
-			domains = slices.DeleteFunc(domains, func(d string) bool { return !allowed[d] })
-			if len(domains) == 0 {
+			domains, probes := exactReconTargets(assetType, kind, target)
+			domains = filterReconTargets(domains, allowed)
+			probes = filterReconTargets(probes, allowed)
+			if len(domains) == 0 && len(probes) == 0 {
 				invalid++
 				continue
 			}
-			running, err := s.Store.HasActiveReconJob(ctx, p.ID, store.ReconTargetJob, strings.Join(domains, ","))
+			jobTarget := strings.Join(domains, ",")
+			if jobTarget == "" {
+				jobTarget = strings.Join(probes, ",")
+			}
+			targetKind := kind
+			if targetKind == "" {
+				targetKind = scope.WebType(target)
+			}
+			running, err := s.Store.HasActiveReconJob(ctx, p.ID, store.ReconTargetJob, jobTarget)
 			if err != nil {
 				return created, active, invalid, err
 			}
@@ -625,14 +653,15 @@ func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target
 				continue
 			}
 			if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: p.ID, Kind: store.ReconTargetJob,
-				Target: strings.Join(domains, ","), TargetKind: kind, Targets: domains}); err != nil {
+				Target: jobTarget, TargetKind: targetKind, Targets: domains, Probes: probes}); err != nil {
 				return created, active, invalid, err
 			}
 			created++
 			continue
 		}
 		domains := programReconDomains(p)
-		if len(domains) == 0 {
+		probes := programReconProbes(p)
+		if len(domains) == 0 && len(probes) == 0 {
 			invalid++
 			continue
 		}
@@ -645,7 +674,7 @@ func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target
 			continue
 		}
 		if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: p.ID, Kind: store.ReconProgramJob,
-			Targets: domains}); err != nil {
+			Targets: domains, Probes: probes}); err != nil {
 			return created, active, invalid, err
 		}
 		created++
@@ -654,9 +683,9 @@ func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target
 }
 
 // queueAllRecon queues one whole-program run for every open program with a
-// domain to enumerate, matching q. scopePrograms already carries the
-// programs' targets, so this doesn't load each program's page; the jobs go
-// in one transaction.
+// wildcard to enumerate or a host to probe, matching q. ReconScopes already
+// carries the programs' targets, so this doesn't load each program's page;
+// the jobs go in one transaction.
 func (s *server) queueAllRecon(ctx context.Context, q string) (created, active, invalid int, err error) {
 	programs, err := s.Store.ReconScopes(ctx, q)
 	if err != nil {
@@ -668,8 +697,16 @@ func (s *server) queueAllRecon(ctx context.Context, q string) (created, active, 
 	}
 	jobs := make([]store.ReconJob, 0, len(programs))
 	for _, p := range programs {
-		domains := recon.FromScope(p.Targets)
-		if len(domains) == 0 {
+		var wildcards, rest []scope.Target
+		for _, st := range p.Targets {
+			if st.AssetType == scope.AssetWildcard {
+				wildcards = append(wildcards, st.Target)
+			} else {
+				rest = append(rest, st.Target)
+			}
+		}
+		domains, probes := recon.Enumerate(wildcards), recon.Probe(rest)
+		if len(domains) == 0 && len(probes) == 0 {
 			invalid++
 			continue
 		}
@@ -677,7 +714,7 @@ func (s *server) queueAllRecon(ctx context.Context, q string) (created, active, 
 			active++
 			continue
 		}
-		jobs = append(jobs, store.ReconJob{ProgramID: p.ID, Kind: store.ReconProgramJob, Targets: domains})
+		jobs = append(jobs, store.ReconJob{ProgramID: p.ID, Kind: store.ReconProgramJob, Targets: domains, Probes: probes})
 	}
 	if err := s.Store.CreateReconJobs(ctx, jobs); err != nil {
 		return 0, 0, 0, err
@@ -686,21 +723,33 @@ func (s *server) queueAllRecon(ctx context.Context, q string) (created, active, 
 }
 
 // programReconDomains are the domains to enumerate for a program's whole
-// in-scope scope: every wildcard's base, domain and URL host, and the
-// registrable domains among them, parents kept over their children.
+// in-scope scope: only wildcard assets name subdomains to find. A listed URL
+// or domain is probed, never widened to its parent.
 func programReconDomains(p *store.ProgramDetail) []string {
 	var targets []scope.Target
 	for _, e := range p.Entries {
-		if e.InScope && e.RemovedAt == nil {
+		if e.InScope && e.RemovedAt == nil && e.AssetType == scope.AssetWildcard {
 			targets = append(targets, e.Targets...)
 		}
 	}
-	return recon.FromScope(targets)
+	return recon.Enumerate(targets)
 }
 
-// programReconAllowed is every domain a program's in-scope assets name,
-// before ReduceDomains drops children of a listed parent: a URL host stays
-// its own queueable target even when the same program also names its root.
+// programReconProbes are the hosts and URLs httpx probes as listed for a
+// program's whole scope: every in-scope entry that isn't a wildcard.
+func programReconProbes(p *store.ProgramDetail) []string {
+	var targets []scope.Target
+	for _, e := range p.Entries {
+		if e.InScope && e.RemovedAt == nil && e.AssetType != scope.AssetWildcard {
+			targets = append(targets, e.Targets...)
+		}
+	}
+	return recon.Probe(targets)
+}
+
+// programReconAllowed is every host a program's in-scope assets name: a
+// chosen target has to be one of them, so out-of-scope hosts can't be
+// queued. IPs are kept as written, everything else normalised.
 func programReconAllowed(p *store.ProgramDetail) map[string]bool {
 	allowed := map[string]bool{}
 	for _, e := range p.Entries {
@@ -708,56 +757,61 @@ func programReconAllowed(p *store.ProgramDetail) map[string]bool {
 			continue
 		}
 		for _, t := range e.Targets {
-			for _, d := range []string{t.Host, t.Apex} {
-				if d == "" {
-					continue
-				}
-				if n, err := recon.NormalizeDomain(d); err == nil {
-					allowed[n] = true
-				}
+			if t.Host == "" {
+				continue
+			}
+			if n, err := recon.NormalizeDomain(t.Host); err == nil {
+				allowed[n] = true
+			} else {
+				allowed[strings.ToLower(t.Host)] = true
 			}
 		}
 	}
 	return allowed
 }
 
-// exactReconDomains turns one chosen target into the domains subfinder
-// should take, without widening it to its parent: a URL host stays that
-// host, and a wildcard loses its "*.", because subfinder refuses it.
-func exactReconDomains(assetType, kind, raw string) []string {
+// filterReconTargets drops targets whose host the program's scope doesn't
+// name.
+func filterReconTargets(values []string, allowed map[string]bool) []string {
+	return slices.DeleteFunc(values, func(v string) bool { return !allowed[reconTargetHost(v)] })
+}
+
+// reconTargetHost is the host of a domain, URL or IP target, for checking it
+// against the program's scope.
+func reconTargetHost(raw string) string {
+	s := strings.TrimSpace(raw)
+	if !strings.Contains(s, "://") {
+		s = "//" + s
+	}
+	if u, err := neturl.Parse(s); err == nil && u.Hostname() != "" {
+		return strings.ToLower(u.Hostname())
+	}
+	return strings.ToLower(raw)
+}
+
+// exactReconTargets turns one chosen target into what to run for it: a
+// wildcard becomes the domains subfinder enumerates (losing its "*.",
+// because subfinder refuses it), while a domain, URL or IP becomes an httpx
+// probe target as listed. Nothing is widened to its parent.
+func exactReconTargets(assetType, kind, raw string) (domains, probes []string) {
 	at := assetType
 	if at == "" {
-		switch kind {
-		case scope.KindWildcard:
+		if kind == scope.KindWildcard {
 			at = scope.AssetWildcard
-		case scope.KindURL:
-			at = scope.AssetURL
-		default:
-			at = scope.AssetDomain
+		} else {
+			at = scope.WebType(raw)
 		}
 	}
-	var out []string
-	seen := map[string]bool{}
-	for _, t := range scope.Targets(at, raw) {
-		d := t.Host
-		if d == "" {
-			d = t.Apex
-		}
-		if d == "" {
-			continue
-		}
-		if n, err := recon.NormalizeDomain(d); err == nil && !seen[n] {
-			seen[n] = true
-			out = append(out, n)
-		}
-	}
-	if len(out) == 0 {
+	targets := scope.Targets(at, raw)
+	if len(targets) == 0 {
 		if d, err := recon.NormalizeDomain(raw); err == nil {
-			out = append(out, d)
+			targets = []scope.Target{{Kind: scope.KindDomain, Value: d, Host: d}}
 		}
 	}
-	slices.Sort(out)
-	return out
+	if at == scope.AssetWildcard {
+		return recon.Enumerate(targets), nil
+	}
+	return nil, recon.Probe(targets)
 }
 
 func parseReconKey(v string) (store.ProgramKey, bool) {

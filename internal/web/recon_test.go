@@ -119,6 +119,10 @@ func TestReconProgramFlow(t *testing.T) {
 	if job.Kind != "program" || len(job.Targets) != 1 || job.Targets[0] != "acme.example" {
 		t.Fatalf("job = %+v", job)
 	}
+	// The wildcard is enumerated; the program's URL is probed as listed.
+	if len(job.Probes) != 1 || job.Probes[0] != "https://api.acme.example/v2" {
+		t.Fatalf("probes = %v; want the in-scope URL", job.Probes)
+	}
 	if job.Program.Platform != "fake" || job.Program.Handle != "acme" {
 		t.Fatalf("job program = %+v", job.Program)
 	}
@@ -237,7 +241,8 @@ func TestReconTargetOnly(t *testing.T) {
 		t.Fatalf("cidr target = %q", got)
 	}
 
-	// The URL target is the path rule's host, not its parent.
+	// A URL is probed as written, never enumerated and never widened to its
+	// parent.
 	res, _ = e.do(c, http.MethodPost, "/recon/start", url.Values{
 		"program": {"fake/acme"}, "target": {"https://api.acme.example/v2"}, "asset_type": {"url"}}, nil)
 	if res.StatusCode != http.StatusSeeOther {
@@ -249,12 +254,17 @@ func TestReconTargetOnly(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &queued); err != nil || queued.Total != 2 {
 		t.Fatalf("queued jobs = %s", body)
 	}
-	targets := map[string]bool{}
+	byTarget := map[string]apiReconJob{}
 	for _, j := range queued.Jobs {
-		targets[j.Target] = true
+		byTarget[j.Target] = j
 	}
-	if !targets["acme.example"] || !targets["api.acme.example"] {
-		t.Errorf("queued target jobs = %v", targets)
+	wild := byTarget["acme.example"]
+	if len(wild.Targets) != 1 || wild.Targets[0] != "acme.example" || len(wild.Probes) != 0 {
+		t.Errorf("wildcard job = %+v; want the wildcard enumerated only", wild)
+	}
+	urlJob := byTarget["https://api.acme.example/v2"]
+	if len(urlJob.Targets) != 0 || len(urlJob.Probes) != 1 || urlJob.Probes[0] != "https://api.acme.example/v2" {
+		t.Errorf("URL job = %+v; want it probed as written", urlJob)
 	}
 	// An API target that isn't in the program's scope makes no job.
 	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs", apiReconCreateJSON{
@@ -511,11 +521,37 @@ func TestReconQueueAll(t *testing.T) {
 		if j.Kind != "program" {
 			t.Errorf("job %+v isn't a whole-program run", j)
 		}
+		if j.Program.Handle == "evil" && (len(j.Targets) != 0 || len(j.Probes) != 1 || j.Probes[0] != "app.evil.example") {
+			t.Errorf("evil job = %+v; want its URL probed without enumeration", j)
+		}
 	}
 	// Clicking it again while both wait makes no duplicates.
 	res, _ = e.do(c, http.MethodPost, "/recon/start", url.Values{"all": {"1"}}, nil)
 	if got := res.Header.Get("Location"); got != "/recon?err=recon-active" {
 		t.Errorf("second queue all = %q", got)
+	}
+}
+
+// Reset removes every run and finding, and a read-only copy refuses it.
+func TestReconReset(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	if res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"program": {"fake/acme"}}, nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("queue = %d", res.StatusCode)
+	}
+	res, _ := e.do(c, http.MethodPost, "/recon/reset", nil, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?msg=recon-reset" {
+		t.Fatalf("reset = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	_, body := doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs?limit=10", nil)
+	var list apiReconJobListJSON
+	if err := json.Unmarshal([]byte(body), &list); err != nil || list.Total != 0 {
+		t.Errorf("jobs after reset = %s", body)
+	}
+	ro := newTestEnv(t, func(d *Deps) { d.ReadOnly = true })
+	if res, _ := ro.do(ro.client(), http.MethodPost, "/recon/reset", nil, nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("read-only reset = %d; want 404", res.StatusCode)
 	}
 }
 

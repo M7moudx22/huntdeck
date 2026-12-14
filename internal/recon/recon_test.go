@@ -55,18 +55,35 @@ func TestReduceDomains(t *testing.T) {
 	}
 }
 
-func TestFromScope(t *testing.T) {
+func TestEnumerate(t *testing.T) {
 	t.Parallel()
-	got := FromScope([]scope.Target{
+	got := Enumerate([]scope.Target{
 		{Kind: scope.KindWildcard, Value: "*.acme.example", Host: "acme.example", Apex: "acme.example"},
-		{Kind: scope.KindURL, Value: "https://api.globex.example/v1", Host: "api.globex.example", Apex: "globex.example"},
-		{Kind: scope.KindCIDR, Value: "192.0.2.0/24"},
-		{Kind: scope.KindIP, Value: "192.0.2.1", Host: "192.0.2.1"},
-		{Kind: scope.KindWildcard, Value: "example.*", Host: "", Apex: ""},
+		{Kind: scope.KindWildcard, Value: "*.app.acme.example", Host: "app.acme.example", Apex: "acme.example"},
+		{Kind: scope.KindWildcard, Value: "example.*", Host: ""},
+		{Kind: scope.KindWildcard, Value: "192.0.2.0/24", Host: "192.0.2.0/24"},
 	})
-	want := []string{"acme.example", "globex.example"}
+	// A wildcard's parent already finds its subdomains.
+	want := []string{"acme.example"}
 	if !slices.Equal(got, want) {
-		t.Fatalf("FromScope = %v, want %v", got, want)
+		t.Fatalf("Enumerate = %v, want %v", got, want)
+	}
+}
+
+func TestProbe(t *testing.T) {
+	t.Parallel()
+	got := Probe([]scope.Target{
+		{Kind: scope.KindDomain, Value: "api.globex.example", Host: "api.globex.example", Apex: "globex.example"},
+		{Kind: scope.KindURL, Value: "https://app.globex.example/v1", Host: "app.globex.example", Apex: "globex.example"},
+		{Kind: scope.KindURL, Value: "shop.globex.example/v2", Host: "shop.globex.example", Apex: "globex.example"},
+		{Kind: scope.KindIP, Value: "192.0.2.1", Host: "192.0.2.1"},
+		{Kind: scope.KindCIDR, Value: "192.0.2.0/24"},
+		{Kind: scope.KindWildcard, Value: "*.wild.example", Host: "wild.example"},
+		{Kind: scope.KindDomain, Value: "api.globex.example", Host: "api.globex.example"},
+	})
+	want := []string{"192.0.2.1", "api.globex.example", "https://app.globex.example/v1", "shop.globex.example/v2"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Probe = %v, want %v", got, want)
 	}
 }
 

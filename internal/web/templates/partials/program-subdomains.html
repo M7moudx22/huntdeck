@@ -11,7 +11,7 @@
     <form method="post" action="/recon/start">
       <input type="hidden" name="program" value="{{$p.Platform}}/{{$p.Handle}}">
       <input type="hidden" name="next" value="/programs/{{$p.Platform}}/{{$p.Handle}}?tab=subdomains">
-      <button type="submit" class="button" title="Enumerate every in-scope domain of this program with subfinder"><svg class="i"><use href="#i-search"/></svg>Run full program</button>
+      <button type="submit" class="button" title="Enumerate this program's wildcard assets with subfinder and probe every URL, domain and IP in scope"><svg class="i"><use href="#i-search"/></svg>Run full program</button>
     </form>
     {{end}}
   </div>

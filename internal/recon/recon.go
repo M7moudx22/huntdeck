@@ -115,27 +115,55 @@ func validHostname(s string) bool {
 	return true
 }
 
-// FromScope returns the domains to enumerate for a program's in-scope
-// targets: each wildcard's base, each domain's host, each URL's host and
-// the registrable domain (root) they sit under. A root is often not in
-// scope itself; it's what finds the assets the scope names, and HuntDeck
-// already lists roots as recon targets of their own. ReduceDomains keeps
-// a listed parent over its children, so a program naming both a root and
-// one of its hosts runs subfinder once. Targets whose kind has no host
-// (apps, CIDRs, IPs and wild patterns such as "example.*") contribute
-// nothing.
-func FromScope(targets []scope.Target) []string {
+// Enumerate returns the domains to hand subfinder for a program's wildcard
+// targets: each target's host, reduced and sorted. The caller passes only
+// targets from wildcard scope entries: HuntDeck enumerates subdomains for
+// those alone, because a URL or a listed host is something to probe, not a
+// parent to widen.
+func Enumerate(targets []scope.Target) []string {
 	var out []string
 	for _, t := range targets {
-		switch t.Kind {
-		case scope.KindWildcard, scope.KindDomain, scope.KindURL, scope.KindRoot:
-			out = append(out, firstNonEmpty(t.Host, t.Apex))
-			if t.Apex != "" {
-				out = append(out, t.Apex)
-			}
+		if t.Host != "" {
+			out = append(out, t.Host)
 		}
 	}
 	return ReduceDomains(out)
+}
+
+// MaxProbeTargets bounds the hosts and URLs handed to httpx directly from a
+// program's scope. It's well above any real program's scope; a larger list
+// would only make a job's upload unwieldy.
+const MaxProbeTargets = 10000
+
+// Probe returns the hosts and URLs httpx should probe for the scope entries
+// the caller passes (everything but wildcards, whose found subdomains are
+// probed instead): a domain's host, a URL as written (so its path is
+// probed), and an IP. Patterns and CIDR ranges have no single host to
+// probe, and are skipped. The list is deduplicated and sorted.
+func Probe(targets []scope.Target) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" || strings.Contains(v, "*") || seen[strings.ToLower(v)] {
+			return
+		}
+		seen[strings.ToLower(v)] = true
+		out = append(out, v)
+	}
+	for _, t := range targets {
+		switch t.Kind {
+		case scope.KindURL:
+			add(t.Value)
+		case scope.KindDomain, scope.KindIP:
+			add(firstNonEmpty(t.Host, t.Value))
+		}
+	}
+	sort.Strings(out)
+	if len(out) > MaxProbeTargets {
+		out = out[:MaxProbeTargets]
+	}
+	return out
 }
 
 // ReduceDomains normalises a list, drops duplicates, invalid values, and a

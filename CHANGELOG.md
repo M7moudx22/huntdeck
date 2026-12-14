@@ -7,6 +7,12 @@ version.
 
 ## Unreleased
 
+- Recon now enumerates subdomains only for wildcard assets (`*.` entries). A
+  program's URLs, domains and IPs are probed with httpx exactly as listed, so
+  a host that subfinder never returned is no longer missed; a run with no
+  wildcard is a probe-only job. **Reset recon** on the Recon page stops
+  everything and clears every run, probed host and subdomain (with a
+  confirmation) for a fresh start.
 - Subdomain reconnaissance: queue an enumeration for one in-scope target
   (from Targets or a program's Scope tab) or a whole program, or several
   programs on the new Recon page; a small worker on the machine with

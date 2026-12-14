@@ -6,9 +6,10 @@ you; `/api/v1/openapi.json` is the same as an OpenAPI 3.1 description.
 There's no login and no token: scripts and curl work as they are against
 your own HuntDeck.
 
-Subdomain enumeration is run by a worker on the machine with subfinder, not
-by HuntDeck itself: it claims jobs, uploads the subdomains and what its httpx
-probe found for each host (status, title, technologies, length, server, CNAME
+Reconnaissance is run by a worker on the machine with subfinder and httpx,
+not by HuntDeck itself: it enumerates a job's wildcard assets with subfinder,
+probes every URL, domain and IP the job lists with httpx, uploads the
+subdomains and what its probe found for each host (status, title, technologies, length, server, CNAME
 and IP, with the screenshot and stored response's paths), and checks in under
 `/api/v1/recon/…`. Its findings are also two plain-text lists across every
 program, ready to pipe: `/api/v1/results` (each subdomain once, in name order)

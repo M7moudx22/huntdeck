@@ -44,7 +44,8 @@ type ReconJob struct {
 	Kind        string   // ReconProgramJob or ReconTargetJob
 	Target      string   // the target for a target job, normalised
 	TargetKind  string   // domain, url, root or wildcard, as chosen
-	Targets     []string // the domains handed to subfinder
+	Targets     []string // the wildcard domains handed to subfinder
+	Probes      []string // the hosts and URLs handed to httpx directly
 	Status      string
 	ResultCount int
 	OutputPath  string
@@ -114,7 +115,14 @@ type ReconProgram struct {
 	ProgramRef
 	InScope  int
 	Findings int
-	Domains  bool // has a domain or URL in scope, so subfinder has something to enumerate
+	Domains  bool // has a host or URL in scope: a wildcard to enumerate or a target to probe
+}
+
+// ReconScopeTarget is one in-scope target and its entry's asset type: only
+// wildcard entries are enumerated, the rest are probed as listed.
+type ReconScopeTarget struct {
+	AssetType string
+	Target    scope.Target
 }
 
 // ReconScopeProgram is one open program's in-scope targets, for queueing a
@@ -123,7 +131,7 @@ type ReconScopeProgram struct {
 	ID       int64
 	Platform string
 	Handle   string
-	Targets  []scope.Target
+	Targets  []ReconScopeTarget
 }
 
 // ReconResultProgram is a program with recon results, for the Results page.
@@ -160,49 +168,59 @@ type ReconResultsFilter struct {
 	Offset   int
 }
 
-// CreateReconJob queues an enumeration and returns its ID.
+// CreateReconJob queues a run and returns its ID. It needs something to do:
+// wildcard domains to enumerate, hosts or URLs to probe, or both.
 func (s *Store) CreateReconJob(ctx context.Context, j ReconJob) (int64, error) {
-	if len(j.Targets) == 0 {
-		return 0, errors.New("recon job has no domains")
+	if len(j.Targets) == 0 && len(j.Probes) == 0 {
+		return 0, errors.New("recon job has no targets")
 	}
 	targets, err := json.Marshal(j.Targets)
 	if err != nil {
 		return 0, fmt.Errorf("encode recon targets: %w", err)
 	}
+	probes, err := json.Marshal(j.Probes)
+	if err != nil {
+		return 0, fmt.Errorf("encode recon probes: %w", err)
+	}
 	var id int64
 	err = s.db.W.QueryRowContext(ctx, `
-		INSERT INTO recon_jobs (program_id, kind, target, target_kind, targets, requested_at)
-		VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
-		j.ProgramID, j.Kind, j.Target, j.TargetKind, string(targets), ts(s.Now())).Scan(&id)
+		INSERT INTO recon_jobs (program_id, kind, target, target_kind, targets, probe_targets, requested_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		j.ProgramID, j.Kind, j.Target, j.TargetKind, string(targets), string(probes), ts(s.Now())).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("create recon job: %w", err)
 	}
 	return id, nil
 }
 
-// CreateReconJobs queues several enumerations in one transaction, for the
-// "queue every program" button. Jobs with no domains are skipped.
+// CreateReconJobs queues several runs in one transaction, for the "queue
+// every program" button. Jobs with nothing to enumerate or probe are
+// skipped.
 func (s *Store) CreateReconJobs(ctx context.Context, jobs []ReconJob) error {
 	if len(jobs) == 0 {
 		return nil
 	}
 	return s.Write(ctx, func(t *Tx) error {
 		stmt, err := t.tx.PrepareContext(ctx, `
-			INSERT INTO recon_jobs (program_id, kind, target, target_kind, targets, requested_at)
-			VALUES (?, ?, ?, ?, ?, ?)`)
+			INSERT INTO recon_jobs (program_id, kind, target, target_kind, targets, probe_targets, requested_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return fmt.Errorf("prepare recon job: %w", err)
 		}
 		defer func() { _ = stmt.Close() }()
 		for _, j := range jobs {
-			if len(j.Targets) == 0 {
+			if len(j.Targets) == 0 && len(j.Probes) == 0 {
 				continue
 			}
 			targets, err := json.Marshal(j.Targets)
 			if err != nil {
 				return fmt.Errorf("encode recon targets: %w", err)
 			}
-			if _, err := stmt.ExecContext(ctx, j.ProgramID, j.Kind, j.Target, j.TargetKind, string(targets), t.now); err != nil {
+			probes, err := json.Marshal(j.Probes)
+			if err != nil {
+				return fmt.Errorf("encode recon probes: %w", err)
+			}
+			if _, err := stmt.ExecContext(ctx, j.ProgramID, j.Kind, j.Target, j.TargetKind, string(targets), string(probes), t.now); err != nil {
 				return fmt.Errorf("create recon job: %w", err)
 			}
 		}
@@ -225,7 +243,7 @@ func (s *Store) ReconJob(ctx context.Context, id int64) (*ReconJob, error) {
 
 const reconJobSelect = `
 	SELECT j.id, j.program_id, p.platform, p.handle, p.name, p.url, p.private, p.state,
-		j.kind, j.target, j.target_kind, j.targets, j.status, j.result_count, j.output_path,
+		j.kind, j.target, j.target_kind, j.targets, j.probe_targets, j.status, j.result_count, j.output_path,
 		j.probe_path, j.probe_error,
 		(SELECT COUNT(*) FROM recon_probe_lines pl WHERE pl.job_id = j.id),
 		j.error, j.worker, j.requested_at, j.started_at, j.finished_at
@@ -237,10 +255,10 @@ type reconScanner interface {
 
 func scanReconJob(sc reconScanner) (*ReconJob, error) {
 	var j ReconJob
-	var targets, requested string
+	var targets, probes, requested string
 	var started, finished sql.NullString
 	if err := sc.Scan(&j.ID, &j.ProgramID, &j.Program.Platform, &j.Program.Handle, &j.Program.Name,
-		&j.Program.URL, &j.Program.Private, &j.Program.State, &j.Kind, &j.Target, &j.TargetKind, &targets,
+		&j.Program.URL, &j.Program.Private, &j.Program.State, &j.Kind, &j.Target, &j.TargetKind, &targets, &probes,
 		&j.Status, &j.ResultCount, &j.OutputPath, &j.ProbePath, &j.ProbeError, &j.ProbeCount, &j.Error, &j.Worker,
 		&requested, &started, &finished); err != nil {
 		return nil, err
@@ -248,6 +266,9 @@ func scanReconJob(sc reconScanner) (*ReconJob, error) {
 	j.Program.ID = j.ProgramID
 	if err := json.Unmarshal([]byte(targets), &j.Targets); err != nil {
 		return nil, fmt.Errorf("decode recon targets: %w", err)
+	}
+	if err := json.Unmarshal([]byte(probes), &j.Probes); err != nil {
+		return nil, fmt.Errorf("decode recon probes: %w", err)
 	}
 	j.RequestedAt = parseTS(requested)
 	j.StartedAt, j.FinishedAt = parseTSPtr(started), parseTSPtr(finished)
@@ -465,6 +486,28 @@ func (s *Store) CancelReconJob(ctx context.Context, id int64) error {
 		return ErrReconNotRunning
 	}
 	return nil
+}
+
+// ResetRecon removes every reconnaissance job, its results and probe lines,
+// and every subdomain found across runs, returning how many jobs were
+// removed. Queued and running jobs go too: the caller stops the worker
+// first. The worker rows stay, so its next heartbeat is still known.
+func (s *Store) ResetRecon(ctx context.Context) (int, error) {
+	var n int
+	err := s.Write(ctx, func(t *Tx) error {
+		if err := t.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_jobs`).Scan(&n); err != nil {
+			return fmt.Errorf("count recon jobs: %w", err)
+		}
+		// recon_results and recon_probe_lines cascade with their job.
+		if _, err := t.tx.ExecContext(ctx, `DELETE FROM recon_jobs`); err != nil {
+			return fmt.Errorf("reset recon jobs: %w", err)
+		}
+		if _, err := t.tx.ExecContext(ctx, `DELETE FROM recon_findings`); err != nil {
+			return fmt.Errorf("reset recon findings: %w", err)
+		}
+		return nil
+	})
+	return n, err
 }
 
 // PruneReconJobs keeps a program's newest keep finished runs and removes the
@@ -690,13 +733,14 @@ func (s *Store) EachReconProbeLine(ctx context.Context, jobID int64, fn func(str
 	return rows.Err()
 }
 
-// reconDomainExists is the SQL that says a program has a domain or URL in
-// scope, so subfinder has something to enumerate. Both the picker's count
-// and its rows use it, so they always agree.
+// reconDomainExists is the SQL that says a program has an in-scope host or
+// URL: something subfinder can enumerate (a wildcard) or httpx can probe
+// (a domain, URL or IP). Both the picker's count and its rows use it, so
+// they always agree.
 const reconDomainExists = `EXISTS (
 	SELECT 1 FROM scope_entries e JOIN scope_targets t ON t.scope_entry_id = e.id
 	WHERE e.program_id = p.id AND e.in_scope = 1 AND e.removed_at IS NULL
-		AND t.kind IN ('wildcard', 'domain', 'url') AND (t.host <> '' OR t.apex <> ''))`
+		AND t.kind IN ('wildcard', 'domain', 'url', 'ip') AND t.host <> '')`
 
 // reconIDsWhere adds an IN clause for the given program IDs.
 func reconIDsWhere(column string, ids []int64) (string, []any) {
@@ -911,9 +955,9 @@ func (s *Store) EachReconProbeAll(ctx context.Context, q string, fn func(string)
 
 // ReconPrograms returns every open program, matching q by name or handle,
 // with how many targets are in scope, how many subdomains were found
-// already, and whether there is a domain to enumerate. A program with no
-// in-scope assets is still listed so the page accounts for every open
-// program; it just can't be picked.
+// already, and whether there is something to enumerate or probe. A program
+// with no in-scope hosts is still listed so the page accounts for every
+// open program; it just can't be picked.
 func (s *Store) ReconPrograms(ctx context.Context, q string, limit, offset int) ([]ReconProgram, int, error) {
 	where, args := ` WHERE p.removed_at IS NULL AND p.state = 'open'`, []any{}
 	if q != "" {
@@ -947,8 +991,8 @@ func (s *Store) ReconPrograms(ctx context.Context, q string, limit, offset int) 
 	return out, total, rows.Err()
 }
 
-// ReconQueueableCount is how many open programs matching q have a domain to
-// enumerate: how many jobs "queue every program" makes.
+// ReconQueueableCount is how many open programs matching q have a target to
+// enumerate or probe: how many jobs "queue every program" makes.
 func (s *Store) ReconQueueableCount(ctx context.Context, q string) (int, error) {
 	where, args := ` WHERE p.removed_at IS NULL AND p.state = 'open' AND `+reconDomainExists, []any{}
 	if q != "" {
@@ -962,7 +1006,7 @@ func (s *Store) ReconQueueableCount(ctx context.Context, q string) (int, error) 
 
 // ReconScopes returns every open program's in-scope targets, matching q,
 // for queueing a whole-program run for each without loading each program's
-// page. Programs with no in-scope domain are left out.
+// page. Programs with no in-scope host or URL are left out.
 func (s *Store) ReconScopes(ctx context.Context, q string) ([]ReconScopeProgram, error) {
 	where, args := ` WHERE p.removed_at IS NULL AND p.state = 'open'
 		AND e.in_scope = 1 AND e.removed_at IS NULL`, []any{}
@@ -971,7 +1015,7 @@ func (s *Store) ReconScopes(ctx context.Context, q string) ([]ReconScopeProgram,
 		args = append(args, "%"+q+"%", "%"+q+"%")
 	}
 	rows, err := s.db.R.QueryContext(ctx, `
-		SELECT p.id, p.platform, p.handle, t.kind, t.value, t.host, t.apex
+		SELECT p.id, p.platform, p.handle, e.asset_type, t.kind, t.value, t.host, t.apex
 		FROM programs p
 		JOIN scope_entries e ON e.program_id = p.id
 		JOIN scope_targets t ON t.scope_entry_id = e.id`+where+`
@@ -983,16 +1027,16 @@ func (s *Store) ReconScopes(ctx context.Context, q string) ([]ReconScopeProgram,
 	var out []ReconScopeProgram
 	for rows.Next() {
 		var id int64
-		var platform, handle string
+		var platform, handle, assetType string
 		var t scope.Target
-		if err := rows.Scan(&id, &platform, &handle, &t.Kind, &t.Value, &t.Host, &t.Apex); err != nil {
+		if err := rows.Scan(&id, &platform, &handle, &assetType, &t.Kind, &t.Value, &t.Host, &t.Apex); err != nil {
 			return nil, err
 		}
 		if n := len(out); n == 0 || out[n-1].ID != id {
 			out = append(out, ReconScopeProgram{ID: id, Platform: platform, Handle: handle})
 		}
 		last := &out[len(out)-1]
-		last.Targets = append(last.Targets, t)
+		last.Targets = append(last.Targets, ReconScopeTarget{AssetType: assetType, Target: t})
 	}
 	return out, rows.Err()
 }

@@ -255,6 +255,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /recon", s.recon)
 	mux.HandleFunc("GET /results", s.results)
 	mux.HandleFunc("POST /recon/start", s.reconStart)
+	mux.HandleFunc("POST /recon/reset", s.reconReset)
 	mux.HandleFunc("POST /recon/workers/{name}/forget", s.reconForgetWorker)
 	mux.HandleFunc("GET /recon/{id}", s.reconJob)
 	mux.HandleFunc("GET /recon/{id}/results.txt", s.reconDownload)
@@ -645,6 +646,7 @@ var flashMessages = map[string]string{
 	"report-deleted":         "Report deleted.",
 	"invite-accepting":       "Accepting: the platform is slow to answer (it may be signing in). Refresh in a minute; the program refreshes once it's accepted.",
 	"recon-queued":           "Enumeration queued. A worker picks it up as soon as it checks in (usually seconds); this page updates itself.",
+	"recon-reset":            "Recon reset: every run, probed host and subdomain is gone. Queue the programs again when you're ready.",
 	"recon-canceled":         "Run canceled.",
 	"recon-worker-forgotten": "Worker forgotten. If it checks in again under that name, it's listed again.",
 }

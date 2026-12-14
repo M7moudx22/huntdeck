@@ -3695,8 +3695,8 @@
           "Recon"
         ],
         "operationId": "createReconJobs",
-        "summary": "Queue subdomain reconnaissance",
-        "description": "Queues one enumeration per named program: every in-scope domain of the program, or, with target and kind, just that target. Only targets derived from the program's in-scope assets are accepted; a job already queued or running for the same program and target is skipped. A subfinder worker on your machine takes the jobs.",
+        "summary": "Queue reconnaissance",
+        "description": "Queues one run per named program: its wildcard assets are enumerated with subfinder, and every in-scope URL, domain and IP is probed with httpx as listed. With target and kind, only that target runs: a wildcard is enumerated, a URL, domain or IP is probed. Only targets derived from the program's in-scope assets are accepted; a job already queued or running for the same program and target is skipped. A subfinder worker on your machine takes the jobs.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3756,7 +3756,7 @@
         ],
         "operationId": "listReconJobs",
         "summary": "List recon jobs",
-        "description": "Jobs newest first, with the domains each handed to subfinder.",
+        "description": "Jobs newest first, with the wildcard domains each handed to subfinder and the hosts and URLs it probes directly.",
         "parameters": [
           {
             "name": "status",
@@ -3971,7 +3971,7 @@
         ],
         "operationId": "completeReconJob",
         "summary": "Upload a run's results",
-        "description": "Stores what subfinder found, updates the program's subdomains and marks the job done. Lines are normalised and deduplicated; at most 200,000 are kept. output_path is where the worker saved its own copy; probe_path is the file httpx saved when it probed those subdomains, probe_results what it found per host (status, title, technologies, length, server, CNAME and IP, plus the screenshot and stored response's paths under the program's directory, at most 20,000), and probe_error why that probe failed, if it did; a failed probe doesn't fail the run.",
+        "description": "Stores what subfinder found, updates the program's subdomains and marks the job done. Lines are normalised and deduplicated; at most 200,000 are kept. output_path is where the worker saved its own copy; probe_path is the file httpx saved when it probed the found subdomains and the job's direct targets, probe_results what it found per host (status, title, technologies, length, server, CNAME and IP, plus the screenshot and stored response's paths under the program's directory, at most 20,000), and probe_error why that probe failed, if it did; a failed probe doesn't fail the run.",
         "parameters": [
           {
             "name": "id",

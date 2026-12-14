@@ -80,7 +80,8 @@ type apiReconClaimRequest struct {
 
 func reconJobJSON(j store.ReconJob) apiReconJob {
 	return apiReconJob{ID: j.ID, Program: refJSON(j.Program), Kind: j.Kind, Target: j.Target, TargetKind: j.TargetKind,
-		Targets: append([]string{}, j.Targets...), Status: j.Status, Results: j.ResultCount, ProbeCount: j.ProbeCount,
+		Targets: append([]string{}, j.Targets...), Probes: append([]string{}, j.Probes...),
+		Status: j.Status, Results: j.ResultCount, ProbeCount: j.ProbeCount,
 		OutputPath: j.OutputPath,
 		ProbePath:  j.ProbePath, ProbeError: j.ProbeError,
 		Error: j.Error, Worker: j.Worker, RequestedAt: j.RequestedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}

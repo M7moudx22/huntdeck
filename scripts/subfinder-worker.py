@@ -2,8 +2,9 @@
 """Run HuntDeck's subdomain reconnaissance on the machine that has subfinder.
 
 HuntDeck runs in Docker; subfinder and httpx are on your host (WSL, macOS or
-Linux). This worker asks the HuntDeck API for queued jobs, runs subfinder,
-runs httpx on what it found (technologies, titles, status codes, screenshots
+Linux). This worker asks the HuntDeck API for queued jobs, runs subfinder on
+the wildcard assets, runs httpx on what it found plus the URLs, domains and
+IPs the job lists directly (technologies, titles, status codes, screenshots
 and more), saves both under an output directory on this machine, and uploads
 the subdomains so the dashboard can show them. It uses only the Python
 standard library.
@@ -131,7 +132,7 @@ KEEP_RUNS = int(os.environ.get("HUNTDECK_KEEP_RUNS", "2"))
 # of an hour is about a minute per domain).
 BATCH_JOBS = int(os.environ.get("HUNTDECK_RECON_BATCH_JOBS", "20"))
 BATCH_DOMAINS = int(os.environ.get("HUNTDECK_RECON_BATCH_DOMAINS", "100"))
-VERSION = "6"
+VERSION = "7"
 MAX_RESULTS = 200000
 MAX_PROBE_LINES = 20000
 HEARTBEAT_EVERY = 30  # seconds while a run is going
@@ -219,6 +220,35 @@ def owns_target(host, targets):
     """Whether a found host belongs to a job: it is one of the job's
     targets or a subdomain of one (subfinder's result for a parent)."""
     return any(host == t or host.endswith("." + t) for t in targets)
+
+
+def probe_parts(value):
+    """(host, path) of a probe input or httpx line. A value without a scheme
+    is read as //value, so "api.example.com/v1" keeps its path."""
+    value = (value or "").strip()
+    if not value:
+        return "", ""
+    if "://" not in value:
+        value = "//" + value
+    try:
+        u = urlsplit(value)
+        return (u.hostname or "").lower(), (u.path or "").rstrip("/")
+    except ValueError:
+        return "", ""
+
+
+def owns_probe(url, job, found):
+    """Whether an httpx line belongs to a job: its host is one of the job's
+    direct probe entries (same path when the entry names one), one of its
+    found subdomains, or under one of its wildcard targets."""
+    host, path = probe_parts(url)
+    if not host:
+        return False
+    for entry in job.get("probes") or []:
+        ehost, epath = probe_parts(entry)
+        if host == ehost and (not epath or epath == path):
+            return True
+    return host in found or owns_target(host, job.get("targets") or [])
 
 
 def write_lines(path, lines):
@@ -746,26 +776,43 @@ def copy_screenshots(program_dir, batch_dir, urls):
     record_shots(program_dir)
 
 
+def dedupe_hosts(hosts):
+    """Drop blank and repeated probe inputs, keeping their order."""
+    seen, out = set(), []
+    for h in hosts:
+        h = (h or "").strip()
+        if not h or h in seen:
+            continue
+        seen.add(h)
+        out.append(h)
+    return out
+
+
 def run_httpx(job, subs_path, hosts, stop):
     """Probe the run's hosts with httpx; returns (path, error).
 
     httpx is run from the program's directory so its screenshots land there
     under output/screenshot/, not in whatever directory the worker started
-    in. A host list goes in with -l, a single host with -u. -oa also writes
-    a JSON copy beside the text file, which carries the fields the dashboard
-    shows (title, technologies, IP, CNAME) and the screenshot/response
-    indexes map each host to its saved files; the CSV, Markdown and JSON
-    copies are removed once the run is uploaded.
+    in. The list is the run's found subdomains plus the scope entries the
+    server asked to probe directly (URLs, domains, IPs), so it gets its own
+    file rather than the subfinder output. -oa also writes a JSON copy
+    beside the text file, which carries the fields the dashboard shows
+    (title, technologies, IP, CNAME) and the screenshot/response indexes map
+    each host to its saved files; the CSV, Markdown and JSON copies are
+    removed once the run is uploaded.
     """
     out_path = probe_path_for(subs_path)
     if HTTPX.strip().lower() in ("", "off"):
         return "", ""
-    cmd = [HTTPX, *HTTPX_ARGS]
-    if len(hosts) == 1:
-        cmd += ["-u", hosts[0]]
-    else:
-        cmd += ["-l", str(subs_path)]
-    cmd += ["-o", str(out_path), "-oa"]
+    hosts = dedupe_hosts(hosts)
+    if not hosts:
+        return "", ""
+    list_path = subs_path.with_name(subs_path.stem + "_probe_inputs.txt")
+    try:
+        write_lines(list_path, hosts)
+    except OSError as e:
+        return "", f"could not write the probe list: {e}"
+    cmd = [HTTPX, *HTTPX_ARGS, "-l", str(list_path), "-o", str(out_path), "-oa"]
     log(f"job #{job['id']}: probing {len(hosts)} host(s), saving {out_path}")
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -773,21 +820,27 @@ def run_httpx(job, subs_path, hosts, stop):
     except OSError as e:
         return "", f"httpx could not start: {e}"
     deadline = time.monotonic() + HTTPX_TIMEOUT
-    while proc.poll() is None:
-        if stop():
-            proc.terminate()
-            try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
+    try:
+        while proc.poll() is None:
+            if stop():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                return (str(out_path) if out_path.exists() else ""), "stopped"
+            if time.monotonic() > deadline:
                 proc.kill()
-            return (str(out_path) if out_path.exists() else ""), "stopped"
-        if time.monotonic() > deadline:
-            proc.kill()
-            proc.wait()
-            return (str(out_path) if out_path.exists() else ""), f"httpx timed out after {int(HTTPX_TIMEOUT)}s"
-        heartbeat(job["id"])
-        time.sleep(2)
-    _, err = proc.communicate()
+                proc.wait()
+                return (str(out_path) if out_path.exists() else ""), f"httpx timed out after {int(HTTPX_TIMEOUT)}s"
+            heartbeat(job["id"])
+            time.sleep(2)
+        _, err = proc.communicate()
+    finally:
+        try:
+            list_path.unlink()
+        except OSError:
+            pass
     err = (err or "").strip()
     if proc.returncode != 0:
         return (str(out_path) if out_path.exists() else ""), (
@@ -997,30 +1050,36 @@ def save_latest(job, out_path, results, probe_path):
 
 
 def run_one(job):
-    """Run one job the old way: its own subfinder and its own httpx."""
+    """Run one job the old way: its own subfinder (wildcards only) and its
+    own httpx (found subdomains plus the direct probes the server listed)."""
     targets = job.get("targets") or []
-    if not targets:
+    probes = job.get("probes") or []
+    if not targets and not probes:
         api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
             {"worker": NAME, "error": "the job has no targets"})
         return
     out_path = job_dir(job) / job_filename(job)
-    heartbeat(job["id"], force=True)
-    code, err = run_subfinder(job, out_path, targets, lambda: _stop)
-    if code != 0 and not _stop:
-        log(f"job #{job['id']} failed: subfinder exited {code}: {err[-1000:]}")
-        api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
-            {"worker": NAME, "error": (err[-1000:] or f"subfinder exited with status {code}")})
-        prune_old_runs(out_path.parent, KEEP_RUNS)
-        return
-    if _stop:
-        prune_old_runs(out_path.parent, KEEP_RUNS)
-        return
-
-    results = read_results(out_path)
-    probe_path, probe_err = "", ""
-    if results:
+    results = []
+    if targets:
         heartbeat(job["id"], force=True)
-        probe_path, probe_err = run_httpx(job, out_path, results, lambda: _stop)
+        code, err = run_subfinder(job, out_path, targets, lambda: _stop)
+        if code != 0 and not _stop:
+            log(f"job #{job['id']} failed: subfinder exited {code}: {err[-1000:]}")
+            api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
+                {"worker": NAME, "error": (err[-1000:] or f"subfinder exited with status {code}")})
+            prune_old_runs(out_path.parent, KEEP_RUNS)
+            return
+        if _stop:
+            prune_old_runs(out_path.parent, KEEP_RUNS)
+            return
+        results = read_results(out_path)
+    write_lines(out_path, results)
+
+    probe_path, probe_err = "", ""
+    hosts = dedupe_hosts(results + probes)
+    if hosts:
+        heartbeat(job["id"], force=True)
+        probe_path, probe_err = run_httpx(job, out_path, hosts, lambda: _stop)
         if probe_err:
             log(f"job #{job['id']}: HTTP probe: {probe_err}")
     probe_results = read_probe_results(probe_path) if probe_path else []
@@ -1068,7 +1127,8 @@ def claim_jobs():
         if not job:
             return jobs, True
         targets = job.get("targets") or []
-        if not targets:
+        probes = job.get("probes") or []
+        if not targets and not probes:
             api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
                 {"worker": NAME, "error": "the job has no targets"})
             continue
@@ -1079,30 +1139,28 @@ def claim_jobs():
     return jobs, True
 
 
-def complete_batch_job(job, results, batch_probe_path, probe_lines, probe_err, batch_dir):
+def complete_batch_job(job, results, urls, batch_probe_path, probe_lines, probe_err, batch_dir):
     """Upload one job's slice of a batch: its own subdomains file, the probe
-    lines for the hosts it found, its screenshots and stored responses."""
+    lines for the hosts it found or lists directly, its screenshots and
+    stored responses."""
     out_path = job_dir(job) / job_filename(job)
     write_lines(out_path, results)
     job_probe_path, job_probe_err, probe_results = "", "", []
-    if results and batch_probe_path:
-        hosts = {h.lower() for h in results}
-        urls = [u for u in probe_lines if (urlsplit(u).hostname or "").lower() in hosts]
-        if urls:
-            # a str: this path goes into the JSON body sent to HuntDeck
-            job_probe_path = str(probe_path_for(out_path))
-            write_lines(job_probe_path, [probe_lines[u] for u in urls])
-            shot_urls = [u for u in urls if worth_screenshot(text_status(probe_lines[u]))]
-            if shot_urls and not _stop:
-                shot_err = run_screenshots(job, batch_dir, shot_urls, lambda: _stop)
-                if shot_err:
-                    log(f"job #{job['id']}: screenshots: {shot_err}")
-            copy_screenshots(out_path.parent, batch_dir, urls)
-            copy_responses(out_path.parent, batch_dir, urls)
-            prune_outputs(out_path.parent, KEEP_RUNS if KEEP_RUNS > 0 else 0)
-            widen_probe_files(out_path.parent)
-            probe_results = read_probe_results(job_probe_path, program_dir=out_path.parent,
-                                               json_path=Path(str(batch_probe_path) + ".json"))
+    if urls and batch_probe_path:
+        # a str: this path goes into the JSON body sent to HuntDeck
+        job_probe_path = str(probe_path_for(out_path))
+        write_lines(job_probe_path, [probe_lines[u] for u in urls])
+        shot_urls = [u for u in urls if worth_screenshot(text_status(probe_lines[u]))]
+        if shot_urls and not _stop:
+            shot_err = run_screenshots(job, batch_dir, shot_urls, lambda: _stop)
+            if shot_err:
+                log(f"job #{job['id']}: screenshots: {shot_err}")
+        copy_screenshots(out_path.parent, batch_dir, urls)
+        copy_responses(out_path.parent, batch_dir, urls)
+        prune_outputs(out_path.parent, KEEP_RUNS if KEEP_RUNS > 0 else 0)
+        widen_probe_files(out_path.parent)
+        probe_results = read_probe_results(job_probe_path, program_dir=out_path.parent,
+                                           json_path=Path(str(batch_probe_path) + ".json"))
         job_probe_err = probe_err
     elif probe_err:
         job_probe_err = probe_err
@@ -1126,36 +1184,45 @@ def run_batch(jobs):
     first = jobs[0]
     batch_dir = Path(tempfile.mkdtemp(prefix=".batch-", dir=OUT_DIR))
     try:
-        targets, seen = [], set()
+        targets, probes, seen, seen_probes = [], [], set(), set()
         for job in jobs:
-            for t in job["targets"]:
+            for t in job.get("targets") or []:
                 if t not in seen:
                     seen.add(t)
                     targets.append(t)
+            for p in job.get("probes") or []:
+                if p not in seen_probes:
+                    seen_probes.add(p)
+                    probes.append(p)
         combined = batch_dir / "subs.txt"
-        log(f"batch #{first['id']}..#{jobs[-1]['id']}: {len(jobs)} job(s), {len(targets)} target(s)")
-        code, err = run_subfinder(first, combined, targets, lambda: _stop)
-        if code != 0:
-            if not _stop:
-                log(f"batch #{first['id']}..#{jobs[-1]['id']} failed: subfinder exited {code}: {err[-1000:]}")
-                for job in jobs:
-                    api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
-                        {"worker": NAME, "error": (err[-1000:] or f"subfinder exited with status {code}")})
-                    prune_old_runs(job_dir(job), KEEP_RUNS)
-            return
+        log(f"batch #{first['id']}..#{jobs[-1]['id']}: {len(jobs)} job(s), "
+            f"{len(targets)} wildcard(s), {len(probes)} direct probe(s)")
+        results = []
+        if targets:
+            code, err = run_subfinder(first, combined, targets, lambda: _stop)
+            if code != 0:
+                if not _stop:
+                    log(f"batch #{first['id']}..#{jobs[-1]['id']} failed: subfinder exited {code}: {err[-1000:]}")
+                    for job in jobs:
+                        api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
+                            {"worker": NAME, "error": (err[-1000:] or f"subfinder exited with status {code}")})
+                        prune_old_runs(job_dir(job), KEEP_RUNS)
+                return
+            results = read_results(combined)
+        write_lines(combined, results)
 
-        results = read_results(combined)
         by_job = {job["id"]: [] for job in jobs}
         for host in results:
             for job in jobs:
-                if owns_target(host, job["targets"]):
+                if owns_target(host, job.get("targets") or []):
                     by_job[job["id"]].append(host)
 
-        # One httpx -l for every host the whole batch found.
+        # One httpx -l for every host the batch found and every direct probe.
+        hosts = dedupe_hosts(results + probes)
         batch_probe_path, probe_err, probe_lines = "", "", {}
-        if results:
+        if hosts:
             heartbeat(first["id"], force=True)
-            batch_probe_path, probe_err = run_httpx(first, combined, results, lambda: _stop)
+            batch_probe_path, probe_err = run_httpx(first, combined, hosts, lambda: _stop)
             if probe_err:
                 log(f"batch #{first['id']}..#{jobs[-1]['id']}: HTTP probe: {probe_err}")
             if batch_probe_path:
@@ -1166,7 +1233,9 @@ def run_batch(jobs):
         # uploaded, so a program appears complete instead of showing a
         # screenshot-less job page for the whole batch's pass.
         for job in jobs:
-            complete_batch_job(job, by_job[job["id"]], batch_probe_path, probe_lines, probe_err, batch_dir)
+            found = {(h or "").lower() for h in by_job[job["id"]]}
+            urls = [u for u in probe_lines if owns_probe(u, job, found)]
+            complete_batch_job(job, by_job[job["id"]], urls, batch_probe_path, probe_lines, probe_err, batch_dir)
     finally:
         shutil.rmtree(batch_dir, ignore_errors=True)
 

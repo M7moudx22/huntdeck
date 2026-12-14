@@ -74,7 +74,8 @@ type apiReconJob struct {
 	Kind        string        `json:"kind"`                  // program or target
 	Target      string        `json:"target,omitempty"`      // the chosen target for a target job
 	TargetKind  string        `json:"target_kind,omitempty"` // domain, url, root or wildcard
-	Targets     []string      `json:"targets"`               // the domains subfinder takes
+	Targets     []string      `json:"targets"`               // the wildcard domains subfinder enumerates
+	Probes      []string      `json:"probes,omitempty"`      // the hosts and URLs httpx probes as listed
 	Status      string        `json:"status"`                // queued, running, done, failed or canceled
 	Results     int           `json:"results"`
 	ProbeCount  int           `json:"probe_count,omitempty"` // httpx output lines the probe returned
