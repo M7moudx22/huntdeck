@@ -36,9 +36,23 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
 - **Only what's in scope.** Every target is checked against the program's
   in-scope assets before a job is made. An out-of-scope host, a CIDR range or
   a host that names nothing the program lists is refused.
-- **A clean slate.** **Reset recon** on the Recon page (with a confirmation)
-  stops everything and removes every run, probed host and subdomain. The
-  worker's files stay on its disk; its next runs replace them.
+- **Queue control.** The Recon page's **Queue control** panel shows how many
+  jobs are queued, running, done, failed and canceled, and offers:
+  **Stop all** (cancels every queued and running job and asks the worker to
+  pause after the request it is on), **Resume all** (puts the canceled jobs
+  back in the queue and lets the worker carry on), **Run all programs** (one
+  whole-program job per program with something in scope, the worker still
+  running them one at a time), **Delete all jobs** (removes every job in
+  every state, with its results and findings) and **Delete saved files**
+  (asks the worker to delete its screenshots and responses; HuntDeck mounts
+  that directory read-only, so the worker does it when it next checks in or
+  when its current run ends). Queueing a program also resumes a stopped
+  queue, so a click means "run this now". The stop and delete requests travel
+  through the worker's next heartbeat, so a worker that is offline acts on
+  them as soon as it comes back, and no extra port or service is needed.
+- **A clean slate.** **Delete all jobs** on the Recon page (with a
+  confirmation) removes every run, probed host and subdomain. The worker's
+  files stay on its disk until **Delete saved files** is used.
 - **Every two weeks.** While a worker is checking in, HuntDeck queues a fresh
   whole-program run for every program **you have scanned before** whose last
   run is older than `HUNTDECK_RECON_RESCAN` (default `336h`, two weeks), so

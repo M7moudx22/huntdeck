@@ -4173,7 +4173,7 @@
         ],
         "operationId": "reconHeartbeat",
         "summary": "Worker heartbeat",
-        "description": "Records a worker's name, version, subfinder path, output directory and the job it is running, so the Recon page can show it online. A newly started worker sends `restarted: true`, which puts any job still running under its name (left by the previous, now-gone process) back in the queue.",
+        "description": "Records a worker's name, version, subfinder path, output directory and the job it is running, so the Recon page can show it online. A newly started worker sends `restarted: true`, which puts any job still running under its name (left by the previous, now-gone process) back in the queue. The answer tells the worker whether the queue is stopped (`stop`, so it pauses before its next job) and names a pending request to delete its saved output (`purge`); a worker reports the request it carried out with `purged`, which clears it.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4187,18 +4187,19 @@
                 "output_dir": "/home/you/huntdeck-subdomains",
                 "subfinder": "/usr/local/bin/subfinder",
                 "current_job": null,
-                "restarted": false
+                "restarted": false,
+                "purged": ""
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Recorded.",
+            "description": "Recorded; stop asks the worker to pause, purge names saved output to delete.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OK"
+                  "$ref": "#/components/schemas/ReconHeartbeatReply"
                 }
               }
             }

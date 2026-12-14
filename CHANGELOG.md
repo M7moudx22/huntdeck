@@ -7,6 +7,18 @@ version.
 
 ## Unreleased
 
+- The Recon page's **Queue control** panel runs the whole queue: **Stop all**
+  cancels every queued and running job and asks the worker to pause (a worker
+  that is offline pauses when it next checks in), **Resume all** puts the
+  canceled jobs back in the queue and lets it carry on, **Run all programs**
+  queues one whole-program job per program in a click, **Delete all jobs**
+  removes every job in every state with its results and findings, and
+  **Delete saved files** asks the worker to delete its screenshots and
+  stored responses (HuntDeck mounts that directory read-only). The page shows
+  the queue's counts and whether it is stopped or a file deletion is pending;
+  queueing a program also resumes a stopped queue. The worker reports the
+  pause and the deletion through its heartbeat, so no second service or port
+  is needed.
 - Recon now enumerates subdomains only for wildcard assets (`*.` entries). A
   program's URLs, domains and IPs are probed with httpx exactly as listed, so
   a host that subfinder never returned is no longer missed; a run with no

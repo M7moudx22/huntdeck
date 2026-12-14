@@ -488,6 +488,99 @@ func (s *Store) CancelReconJob(ctx context.Context, id int64) error {
 	return nil
 }
 
+// CancelReconJobs stops every queued or running job, for the Recon page's
+// Stop all button, and returns how many it canceled.
+func (s *Store) CancelReconJobs(ctx context.Context) (int, error) {
+	var n int64
+	err := s.Write(ctx, func(t *Tx) error {
+		res, err := t.tx.ExecContext(ctx, `
+			UPDATE recon_jobs SET status = 'canceled', finished_at = ?, error = 'stopped'
+			WHERE status IN ('queued', 'running')`, t.now)
+		if err != nil {
+			return fmt.Errorf("cancel recon jobs: %w", err)
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
+	return int(n), err
+}
+
+// ResumeReconJobs puts every canceled job back in the queue, for the Recon
+// page's Resume all button, and returns how many it resumed. Jobs that
+// finished, failed or are already waiting are left as they are.
+func (s *Store) ResumeReconJobs(ctx context.Context) (int, error) {
+	var n int64
+	err := s.Write(ctx, func(t *Tx) error {
+		res, err := t.tx.ExecContext(ctx, `
+			UPDATE recon_jobs SET status = 'queued', started_at = NULL, finished_at = NULL,
+				worker = '', error = ''
+			WHERE status = 'canceled'`)
+		if err != nil {
+			return fmt.Errorf("resume recon jobs: %w", err)
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
+	return int(n), err
+}
+
+// Recon control settings: the Recon page's buttons tell the worker to pause
+// and to delete its saved output. The settings table carries them, so a
+// worker that is offline acts on them when it next checks in; the worker
+// clears a stop request by resuming, and acknowledges a purge when done.
+const (
+	reconStopSetting  = "recon.stop"
+	reconPurgeSetting = "recon.purge"
+)
+
+// ReconControl returns whether the queue is stopped and the token of a
+// pending request to delete the worker's saved output, if any.
+func (s *Store) ReconControl(ctx context.Context) (stopped bool, purge string, err error) {
+	set, err := s.Settings(ctx, "recon.")
+	if err != nil {
+		return false, "", err
+	}
+	return set[reconStopSetting] != "", set[reconPurgeSetting], nil
+}
+
+// RequestReconStop asks every worker to pause before its next job. The
+// request stays until ClearReconStop, so a worker that is offline pauses
+// when it next checks in too.
+func (s *Store) RequestReconStop(ctx context.Context) error {
+	return s.Write(ctx, func(t *Tx) error { return t.PutSetting(ctx, reconStopSetting, t.now) })
+}
+
+// ClearReconStop lets the workers carry on.
+func (s *Store) ClearReconStop(ctx context.Context) error {
+	return s.Write(ctx, func(t *Tx) error { return t.DeleteSetting(ctx, reconStopSetting) })
+}
+
+// RequestReconPurge asks a worker to delete its saved output and returns
+// the token that identifies the request. A newer request replaces an
+// earlier one that hasn't been acknowledged.
+func (s *Store) RequestReconPurge(ctx context.Context) (string, error) {
+	token := s.Now().Format(time.RFC3339Nano)
+	err := s.Write(ctx, func(t *Tx) error { return t.PutSetting(ctx, reconPurgeSetting, token) })
+	return token, err
+}
+
+// AckReconPurge clears a purge request the worker has carried out. It only
+// clears the request named by token, so an old worker's late acknowledgement
+// can't cancel a newer request.
+func (s *Store) AckReconPurge(ctx context.Context, token string) (bool, error) {
+	var cleared bool
+	err := s.Write(ctx, func(t *Tx) error {
+		res, err := t.tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ? AND value = ?`, reconPurgeSetting, token)
+		if err != nil {
+			return fmt.Errorf("acknowledge recon purge: %w", err)
+		}
+		n, err := res.RowsAffected()
+		cleared = n > 0
+		return err
+	})
+	return cleared, err
+}
+
 // ResetRecon removes every reconnaissance job, its results and probe lines,
 // and every subdomain found across runs, returning how many jobs were
 // removed. Queued and running jobs go too: the caller stops the worker

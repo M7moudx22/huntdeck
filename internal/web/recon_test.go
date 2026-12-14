@@ -555,6 +555,94 @@ func TestReconReset(t *testing.T) {
 	}
 }
 
+// Stop all cancels the queue and tells the worker to pause; Resume all
+// queues the canceled jobs again and lets it carry on; Delete saved files
+// leaves a purge request the worker carries out and acknowledges.
+func TestReconStopResumeAndPurge(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	if res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"all": {"1"}}, nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("queue = %d", res.StatusCode)
+	}
+	_, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	var claim apiReconClaimJSON
+	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+		t.Fatalf("claim = %s", body)
+	}
+
+	// The page offers the queue controls.
+	_, page := e.do(c, http.MethodGet, "/recon", nil, nil)
+	for _, want := range []string{"Queue control", "Stop all", "Resume all", "Run all programs",
+		"Delete saved files", "Delete all jobs"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("Recon page lacks %q", want)
+		}
+	}
+
+	res, _ := e.do(c, http.MethodPost, "/recon/stop", nil, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?msg=recon-stopped" {
+		t.Fatalf("stop = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	var reply apiReconHeartbeatReplyJSON
+	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/worker", apiReconHeartbeatJSON{Name: "wsl"})
+	if res.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &reply) != nil || !reply.Stop {
+		t.Fatalf("heartbeat after stop = %d %s", res.StatusCode, body)
+	}
+	_, body = doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs?limit=10", nil)
+	var list apiReconJobListJSON
+	if err := json.Unmarshal([]byte(body), &list); err != nil || list.Total == 0 {
+		t.Fatalf("jobs = %s", body)
+	}
+	for _, j := range list.Jobs {
+		if j.Status != store.ReconCanceled {
+			t.Errorf("job %d after stop = %q; want canceled", j.ID, j.Status)
+		}
+	}
+
+	res, _ = e.do(c, http.MethodPost, "/recon/resume", nil, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?msg=recon-resumed" {
+		t.Fatalf("resume = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/worker", apiReconHeartbeatJSON{Name: "wsl"})
+	if res.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &reply) != nil || reply.Stop {
+		t.Fatalf("heartbeat after resume = %d %s", res.StatusCode, body)
+	}
+	_, body = doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs?limit=10", nil)
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range list.Jobs {
+		if j.Status != store.ReconQueued {
+			t.Errorf("job %d after resume = %q; want queued", j.ID, j.Status)
+		}
+	}
+
+	// Delete saved files leaves a token for the worker; its report clears it.
+	res, _ = e.do(c, http.MethodPost, "/recon/purge", nil, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?msg=recon-purge" {
+		t.Fatalf("purge = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/worker", apiReconHeartbeatJSON{Name: "wsl"})
+	if res.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &reply) != nil || reply.Purge == "" {
+		t.Fatalf("heartbeat with purge pending = %d %s", res.StatusCode, body)
+	}
+	token := reply.Purge
+	reply = apiReconHeartbeatReplyJSON{}
+	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/worker", apiReconHeartbeatJSON{Name: "wsl", Purged: token})
+	if res.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &reply) != nil || reply.Purge != "" {
+		t.Fatalf("heartbeat after purge = %d %s", res.StatusCode, body)
+	}
+
+	// A read-only copy has no queue to control.
+	ro := newTestEnv(t, func(d *Deps) { d.ReadOnly = true })
+	for _, path := range []string{"/recon/stop", "/recon/resume", "/recon/purge"} {
+		if res, _ := ro.do(ro.client(), http.MethodPost, path, nil, nil); res.StatusCode != http.StatusNotFound {
+			t.Errorf("read-only %s = %d; want 404", path, res.StatusCode)
+		}
+	}
+}
+
 // The Results page lists every program's subdomains and newest probed
 // hosts, and its raw buttons serve plain text across programs.
 func TestResultsPageAndRawLists(t *testing.T) {

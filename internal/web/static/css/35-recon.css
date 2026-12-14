@@ -46,6 +46,7 @@
 .recon-pick .recon-actions { position: sticky; bottom: 0; z-index: 2; border-top: 1px solid var(--border); background: var(--surface); }
 .recon-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 12px 16px; }
 .recon-actions form { margin: 0; }
+.recon-control .grow { flex: 1; }
 .recon-target { display: flex; flex: 1 1 280px; gap: 8px; align-items: center; color: var(--text-2); font-size: 12.5px; }
 .recon-target input { flex: 1; min-width: 0; height: 30px; }
 .recon-search { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 16px 12px; }

@@ -171,6 +171,96 @@ func TestReconStaleAndCancel(t *testing.T) {
 	}
 }
 
+// Stop all cancels every queued and running job, Resume all puts the
+// canceled ones back in the queue, and the control settings round-trip to
+// the worker (pause and delete-output requests).
+func TestReconStopResumeAndControl(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	s := newTestStore(t, func() time.Time { return now })
+	var pid int64
+	if err := s.Write(ctx, func(tx *Tx) error {
+		var err error
+		pid, err = tx.UpsertProgram(ctx, "fake", platform.Program{
+			Handle: "initech", Name: "Initech", URL: "https://initech.example/", State: "open"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for range 2 {
+		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconProgramJob,
+			Targets: []string{"initech.example"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if _, err := s.ClaimReconJob(ctx, "wsl"); err != nil {
+		t.Fatal(err)
+	}
+
+	if n, err := s.CancelReconJobs(ctx); err != nil || n != 2 {
+		t.Fatalf("cancel all = %d, %v; want 2", n, err)
+	}
+	for _, id := range ids {
+		j, err := s.ReconJob(ctx, id)
+		if err != nil || j.Status != ReconCanceled {
+			t.Fatalf("job %d after stop = %+v, %v", id, j, err)
+		}
+	}
+	if job, err := s.ClaimReconJob(ctx, "wsl"); err != nil || job != nil {
+		t.Errorf("claim after stop = %+v, %v; want none", job, err)
+	}
+
+	if n, err := s.ResumeReconJobs(ctx); err != nil || n != 2 {
+		t.Fatalf("resume all = %d, %v; want 2", n, err)
+	}
+	for _, id := range ids {
+		j, err := s.ReconJob(ctx, id)
+		if err != nil || j.Status != ReconQueued || j.Worker != "" || j.StartedAt != nil || j.FinishedAt != nil {
+			t.Fatalf("job %d after resume = %+v, %v", id, j, err)
+		}
+	}
+	if job, err := s.ClaimReconJob(ctx, "wsl"); err != nil || job == nil {
+		t.Fatalf("claim after resume = %+v, %v; want a job", job, err)
+	}
+
+	if stopped, purge, err := s.ReconControl(ctx); err != nil || stopped || purge != "" {
+		t.Fatalf("control before requests = %v, %q, %v", stopped, purge, err)
+	}
+	if err := s.RequestReconStop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if stopped, _, err := s.ReconControl(ctx); err != nil || !stopped {
+		t.Fatalf("control after stop request = %v, %v; want stopped", stopped, err)
+	}
+	if err := s.ClearReconStop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if stopped, _, err := s.ReconControl(ctx); err != nil || stopped {
+		t.Fatalf("control after clear = %v, %v; want running", stopped, err)
+	}
+
+	token, err := s.RequestReconPurge(ctx)
+	if err != nil || token == "" {
+		t.Fatalf("purge request = %q, %v", token, err)
+	}
+	if _, purge, err := s.ReconControl(ctx); err != nil || purge != token {
+		t.Fatalf("control purge = %q, %v; want %q", purge, err, token)
+	}
+	if ok, err := s.AckReconPurge(ctx, "another-token"); err != nil || ok {
+		t.Fatalf("ack another token = %v, %v; want false", ok, err)
+	}
+	if ok, err := s.AckReconPurge(ctx, token); err != nil || !ok {
+		t.Fatalf("ack = %v, %v; want true", ok, err)
+	}
+	if _, purge, err := s.ReconControl(ctx); err != nil || purge != "" {
+		t.Fatalf("control after ack = %q, %v; want none", purge, err)
+	}
+}
+
 // A running job is judged by its worker's heartbeat, not by how long it has
 // run: a batch may take more than the stale period while its worker is alive.
 func TestReconStaleFollowsWorkerHeartbeat(t *testing.T) {

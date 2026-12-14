@@ -72,6 +72,16 @@ type apiReconHeartbeatJSON struct {
 	Subfinder  string `json:"subfinder"`
 	CurrentJob *int64 `json:"current_job"`
 	Restarted  bool   `json:"restarted,omitempty"` // the worker just started; requeue its old jobs
+	Purged     string `json:"purged,omitempty"`    // the purge request the worker just carried out
+}
+
+// apiReconHeartbeatReplyJSON tells a worker what to do next: pause before
+// its next job while the queue is stopped, and delete its saved output when
+// the Recon page asks for it (purge carries the request's token).
+type apiReconHeartbeatReplyJSON struct {
+	Status string `json:"status"`
+	Stop   bool   `json:"stop"`
+	Purge  string `json:"purge,omitempty"`
 }
 
 type apiReconClaimRequest struct {
@@ -382,7 +392,18 @@ func (s *server) apiReconHeartbeat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, apiOKJSON{Status: "ok"})
+	if in.Purged != "" {
+		if _, err := s.Store.AckReconPurge(r.Context(), in.Purged); err != nil {
+			s.apiServerError(w, r, err)
+			return
+		}
+	}
+	stopped, purge, err := s.Store.ReconControl(r.Context())
+	if err != nil {
+		s.apiServerError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiReconHeartbeatReplyJSON{Status: "ok", Stop: stopped, Purge: purge})
 }
 
 // apiReconWorkers lists the workers and whether any is online.

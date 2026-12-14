@@ -255,6 +255,9 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /recon", s.recon)
 	mux.HandleFunc("GET /results", s.results)
 	mux.HandleFunc("POST /recon/start", s.reconStart)
+	mux.HandleFunc("POST /recon/stop", s.reconStopAll)
+	mux.HandleFunc("POST /recon/resume", s.reconResumeAll)
+	mux.HandleFunc("POST /recon/purge", s.reconPurge)
 	mux.HandleFunc("POST /recon/reset", s.reconReset)
 	mux.HandleFunc("POST /recon/workers/{name}/forget", s.reconForgetWorker)
 	mux.HandleFunc("GET /recon/{id}", s.reconJob)
@@ -646,7 +649,10 @@ var flashMessages = map[string]string{
 	"report-deleted":         "Report deleted.",
 	"invite-accepting":       "Accepting: the platform is slow to answer (it may be signing in). Refresh in a minute; the program refreshes once it's accepted.",
 	"recon-queued":           "Enumeration queued. A worker picks it up as soon as it checks in (usually seconds); this page updates itself.",
-	"recon-reset":            "Recon reset: every run, probed host and subdomain is gone. Queue the programs again when you're ready.",
+	"recon-reset":            "Every recon job, probed host and subdomain is deleted. The worker's files stay on its disk: Delete saved files removes those too.",
+	"recon-stopped":          "Queue stopped: every queued and running job is canceled, and the worker pauses after the request it is on. Resume all puts the canceled jobs back in the queue.",
+	"recon-resumed":          "Queue resumed: canceled jobs are queued again and the worker carries on with the oldest one.",
+	"recon-purge":            "The worker will delete every saved screenshot and response the next time it checks in (or when its current run ends).",
 	"recon-canceled":         "Run canceled.",
 	"recon-worker-forgotten": "Worker forgotten. If it checks in again under that name, it's listed again.",
 }

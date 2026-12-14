@@ -31,7 +31,8 @@ func apiSchemaRoots() []any {
 		apiProgramListV2JSON{}, apiProgramV2JSON{}, apiStatsListJSON{},
 		apiTargetListJSON{}, apiChangeListJSON{}, apiDisclosedListJSON{}, apiPaidListJSON{}, apiHostMatchJSON{}, apiBulkMatchJSON{},
 		apiStatsOverviewJSON{}, apiStatsPlatformJSON{}, apiBoardJSON{}, apiMyReportListJSON{}, apiReportsAnalyticsJSON{}, apiTestCredentialsJSON{},
-		apiReconJobListJSON{}, apiReconCreatedJSON{}, apiReconClaimJSON{}, apiReconWorkerListJSON{}}
+		apiReconJobListJSON{}, apiReconCreatedJSON{}, apiReconClaimJSON{}, apiReconWorkerListJSON{},
+		apiReconHeartbeatReplyJSON{}}
 }
 
 // openAPI is the spec, parsed once at startup.

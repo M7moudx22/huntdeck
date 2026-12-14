@@ -50,6 +50,8 @@ type reconData struct {
 	ProgramQuery string
 	Queueable    int    // open programs with a wildcard to enumerate or a host to probe
 	Next         string // where a queued job returns to: this page as it is
+	Stopped      bool   // the queue is paused and the worker won't take a new job
+	PurgePending bool   // a request to delete the worker's saved output is waiting
 }
 
 // programReconView is a program's Subdomains tab: everything found for it,
@@ -113,11 +115,17 @@ func (s *server) recon(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
+	stopped, purge, err := s.Store.ReconControl(ctx)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	s.render(w, r, http.StatusOK, "recon", pageData{Title: "Recon", Nav: "recon", Data: reconData{
 		Workers: workers, Online: online, OutputDir: dir, Jobs: rows, StatusCounts: counts,
 		Pager:  newPager(r, perPage, total),
 		Status: status, Programs: programs, ProgramPager: newPagerParam(r, "pp", programsPerPage, programTotal),
 		ProgramQuery: pq, Queueable: queueable, Next: r.URL.RequestURI(),
+		Stopped: stopped, PurgePending: purge != "",
 	}})
 }
 
@@ -436,6 +444,13 @@ func (s *server) reconStart(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case created > 0:
+		// Queuing something while the queue is stopped starts it again:
+		// the click means "run this now", not "leave the worker paused".
+		if err := s.Store.ClearReconStop(r.Context()); err != nil {
+			s.Log.Error("clear recon stop", "err", err)
+			redirectRecon(w, r, next, "err=recon-failed")
+			return
+		}
 		redirectRecon(w, r, next, "msg=recon-queued")
 	case active > 0:
 		redirectRecon(w, r, next, "err=recon-active")
@@ -471,15 +486,89 @@ func (s *server) reconCancel(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// reconReset stops everything and removes every run and finding: a clean
-// slate for the worker. The files the worker saved stay on its disk; its
-// next run overwrites them.
+// reconStopAll stops the queue: every queued and running job is canceled and
+// the worker is asked to pause. The canceled jobs stay listed, so Resume all
+// can put them back in the queue.
+func (s *server) reconStopAll(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
+		return
+	}
+	ctx := r.Context()
+	// Pause first: a worker between jobs shouldn't claim another one while
+	// the jobs are being canceled.
+	if err := s.Store.RequestReconStop(ctx); err != nil {
+		s.Log.Error("request recon stop", "err", err)
+		redirectRecon(w, r, "/recon", "err=recon-failed")
+		return
+	}
+	n, err := s.Store.CancelReconJobs(ctx)
+	if err != nil {
+		s.Log.Error("stop recon jobs", "err", err)
+		redirectRecon(w, r, "/recon", "err=recon-failed")
+		return
+	}
+	s.Log.Info("recon queue stopped", "jobs", n)
+	redirectRecon(w, r, "/recon", "msg=recon-stopped")
+}
+
+// reconResumeAll puts every canceled job back in the queue and lets the
+// worker carry on.
+func (s *server) reconResumeAll(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
+		return
+	}
+	ctx := r.Context()
+	if err := s.Store.ClearReconStop(ctx); err != nil {
+		s.Log.Error("clear recon stop", "err", err)
+		redirectRecon(w, r, "/recon", "err=recon-failed")
+		return
+	}
+	n, err := s.Store.ResumeReconJobs(ctx)
+	if err != nil {
+		s.Log.Error("resume recon jobs", "err", err)
+		redirectRecon(w, r, "/recon", "err=recon-failed")
+		return
+	}
+	s.Log.Info("recon queue resumed", "jobs", n)
+	redirectRecon(w, r, "/recon", "msg=recon-resumed")
+}
+
+// reconPurge asks the worker to delete every saved screenshot and response.
+// HuntDeck's copy of the files is read-only, so the worker does it when it
+// next checks in (or as soon as its current run ends).
+func (s *server) reconPurge(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
+		return
+	}
+	token, err := s.Store.RequestReconPurge(r.Context())
+	if err != nil {
+		s.Log.Error("request recon purge", "err", err)
+		redirectRecon(w, r, "/recon", "err=recon-failed")
+		return
+	}
+	s.Log.Info("recon output purge requested", "token", token)
+	redirectRecon(w, r, "/recon", "msg=recon-purge")
+}
+
+// reconReset deletes every job, finding and probed host: a clean slate. It
+// asks the worker to pause first so a running batch doesn't keep writing
+// files for rows that are gone; the files themselves stay until the user
+// asks for them to be deleted.
 func (s *server) reconReset(w http.ResponseWriter, r *http.Request) {
 	if s.ReadOnly {
 		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
 		return
 	}
-	n, err := s.Store.ResetRecon(r.Context())
+	ctx := r.Context()
+	if err := s.Store.RequestReconStop(ctx); err != nil {
+		s.Log.Error("request recon stop before delete", "err", err)
+		redirectRecon(w, r, "/recon", "err=recon-failed")
+		return
+	}
+	n, err := s.Store.ResetRecon(ctx)
 	if err != nil {
 		s.Log.Error("reset recon", "err", err)
 		redirectRecon(w, r, "/recon", "err=recon-failed")
@@ -554,6 +643,11 @@ func (s *server) reconAgain(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: job.ProgramID, Kind: job.Kind,
 		Target: job.Target, TargetKind: job.TargetKind, Targets: job.Targets, Probes: job.Probes}); err != nil {
 		s.Log.Error("queue recon again", "err", err, "job", job.ID)
+		redirectRecon(w, r, "/recon", "err=recon-failed")
+		return
+	}
+	if err := s.Store.ClearReconStop(ctx); err != nil {
+		s.Log.Error("clear recon stop", "err", err)
 		redirectRecon(w, r, "/recon", "err=recon-failed")
 		return
 	}

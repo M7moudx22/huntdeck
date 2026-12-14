@@ -132,12 +132,21 @@ KEEP_RUNS = int(os.environ.get("HUNTDECK_KEEP_RUNS", "2"))
 # of an hour is about a minute per domain).
 BATCH_JOBS = int(os.environ.get("HUNTDECK_RECON_BATCH_JOBS", "20"))
 BATCH_DOMAINS = int(os.environ.get("HUNTDECK_RECON_BATCH_DOMAINS", "100"))
-VERSION = "7"
+VERSION = "8"
 MAX_RESULTS = 200000
 MAX_PROBE_LINES = 20000
-HEARTBEAT_EVERY = 30  # seconds while a run is going
+HEARTBEAT_EVERY = 10  # seconds while a run is going; also how soon a stop reaches it
 
-_stop = False
+_stop = False      # the process is ending (a signal)
+_pause = False     # the queue is stopped: finish this request, then wait
+_purge = ""        # a request to delete the saved output, from HuntDeck
+_last_purge = ""   # the purge request already carried out
+
+
+def stopping():
+    """Whether the current run should end: the process is stopping, or the
+    queue was stopped from the Recon page."""
+    return _stop or _pause
 
 
 def log(msg):
@@ -167,8 +176,10 @@ def api(method, path, body=None, timeout=30):
 _last_beat = 0.0
 
 
-def heartbeat(current_job=None, force=False, restarted=False):
-    global _last_beat
+def heartbeat(current_job=None, force=False, restarted=False, purged=None):
+    """Record this worker and learn what HuntDeck wants it to do: pause
+    while the queue is stopped, and delete the saved output when asked."""
+    global _last_beat, _pause, _purge
     now = time.monotonic()
     if not force and now - _last_beat < HEARTBEAT_EVERY:
         return
@@ -185,7 +196,20 @@ def heartbeat(current_job=None, force=False, restarted=False):
         # running: a killed worker's job would otherwise look alive with
         # this one's heartbeats and never be retried.
         body["restarted"] = True
-    api("POST", "/api/v1/recon/worker", body)
+    if purged:
+        # The purge request this process has just carried out; HuntDeck
+        # clears it unless a newer one has replaced it.
+        body["purged"] = purged
+    status, resp = api("POST", "/api/v1/recon/worker", body)
+    if status != 200 or not isinstance(resp, dict):
+        return  # unreachable: keep the state we had and try again later
+    stop = bool(resp.get("stop"))
+    if stop and not _pause:
+        log("queue stopped: pausing after the current request")
+    elif not stop and _pause:
+        log("queue resumed: carrying on")
+    _pause = stop
+    _purge = resp.get("purge") or ""
 
 
 def safe_name(s):
@@ -1062,14 +1086,14 @@ def run_one(job):
     results = []
     if targets:
         heartbeat(job["id"], force=True)
-        code, err = run_subfinder(job, out_path, targets, lambda: _stop)
-        if code != 0 and not _stop:
+        code, err = run_subfinder(job, out_path, targets, stopping)
+        if code != 0 and not stopping():
             log(f"job #{job['id']} failed: subfinder exited {code}: {err[-1000:]}")
             api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
                 {"worker": NAME, "error": (err[-1000:] or f"subfinder exited with status {code}")})
             prune_old_runs(out_path.parent, KEEP_RUNS)
             return
-        if _stop:
+        if stopping():
             prune_old_runs(out_path.parent, KEEP_RUNS)
             return
         results = read_results(out_path)
@@ -1079,19 +1103,25 @@ def run_one(job):
     hosts = dedupe_hosts(results + probes)
     if hosts:
         heartbeat(job["id"], force=True)
-        probe_path, probe_err = run_httpx(job, out_path, hosts, lambda: _stop)
+        probe_path, probe_err = run_httpx(job, out_path, hosts, stopping)
         if probe_err:
             log(f"job #{job['id']}: HTTP probe: {probe_err}")
     probe_results = read_probe_results(probe_path) if probe_path else []
+    if stopping():
+        prune_old_runs(out_path.parent, KEEP_RUNS)
+        return
     if probe_results:
         shot_urls = [r["url"] for r in probe_results if worth_screenshot(r["status"])]
-        shot_err = run_screenshots(job, out_path.parent, shot_urls, lambda: _stop) if not _stop else ""
+        shot_err = run_screenshots(job, out_path.parent, shot_urls, stopping) if not stopping() else ""
         if shot_err:
             log(f"job #{job['id']}: screenshots: {shot_err}")
         prune_outputs(out_path.parent, KEEP_RUNS if KEEP_RUNS > 0 else 0)
         if probe_path:
             widen_probe_files(Path(probe_path).parent)
         probe_results = read_probe_results(probe_path)
+    if stopping():
+        prune_old_runs(out_path.parent, KEEP_RUNS)
+        return
     status, done = api("POST", f"/api/v1/recon/jobs/{job['id']}/complete",
                        {"worker": NAME, "output_path": str(out_path), "results": results,
                         "probe_path": probe_path, "probe_error": probe_err,
@@ -1116,7 +1146,7 @@ def claim_jobs():
     still runs them, so they aren't left running on a dead claim."""
     jobs, domains = [], 0
     limit = BATCH_JOBS if BATCH_JOBS > 0 else 1
-    while not _stop and len(jobs) < limit:
+    while not stopping() and len(jobs) < limit:
         status, resp = api("POST", "/api/v1/recon/jobs/claim", {"worker": NAME})
         if status == 0:
             return jobs, False
@@ -1151,8 +1181,8 @@ def complete_batch_job(job, results, urls, batch_probe_path, probe_lines, probe_
         job_probe_path = str(probe_path_for(out_path))
         write_lines(job_probe_path, [probe_lines[u] for u in urls])
         shot_urls = [u for u in urls if worth_screenshot(text_status(probe_lines[u]))]
-        if shot_urls and not _stop:
-            shot_err = run_screenshots(job, batch_dir, shot_urls, lambda: _stop)
+        if shot_urls and not stopping():
+            shot_err = run_screenshots(job, batch_dir, shot_urls, stopping)
             if shot_err:
                 log(f"job #{job['id']}: screenshots: {shot_err}")
         copy_screenshots(out_path.parent, batch_dir, urls)
@@ -1199,9 +1229,9 @@ def run_batch(jobs):
             f"{len(targets)} wildcard(s), {len(probes)} direct probe(s)")
         results = []
         if targets:
-            code, err = run_subfinder(first, combined, targets, lambda: _stop)
+            code, err = run_subfinder(first, combined, targets, stopping)
             if code != 0:
-                if not _stop:
+                if not stopping():
                     log(f"batch #{first['id']}..#{jobs[-1]['id']} failed: subfinder exited {code}: {err[-1000:]}")
                     for job in jobs:
                         api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
@@ -1222,11 +1252,14 @@ def run_batch(jobs):
         batch_probe_path, probe_err, probe_lines = "", "", {}
         if hosts:
             heartbeat(first["id"], force=True)
-            batch_probe_path, probe_err = run_httpx(first, combined, hosts, lambda: _stop)
+            batch_probe_path, probe_err = run_httpx(first, combined, hosts, stopping)
             if probe_err:
                 log(f"batch #{first['id']}..#{jobs[-1]['id']}: HTTP probe: {probe_err}")
             if batch_probe_path:
                 probe_lines = {line.split(" ", 1)[0]: line for line in read_results(batch_probe_path)}
+
+        if stopping():
+            return
 
         # Each job's pages, probe rows, screenshots and responses are
         # finished together: its captures are taken first, then it is
@@ -1240,8 +1273,31 @@ def run_batch(jobs):
         shutil.rmtree(batch_dir, ignore_errors=True)
 
 
+def purge_output():
+    """Delete everything this worker saved under its output directory: every
+    program's runs, screenshots, responses and latest copies, plus any batch
+    scratch directory. The directory itself stays, so the next run recreates
+    what it needs. HuntDeck asks for this from the Recon page; a running batch
+    is finished (or stopped) first, so nothing is deleted while it is being
+    written."""
+    if not OUT_DIR.exists():
+        log(f"nothing to delete: {OUT_DIR} doesn't exist")
+        return
+    removed = 0
+    for path in OUT_DIR.iterdir():
+        try:
+            if path.is_symlink() or not path.is_dir():
+                path.unlink()
+            else:
+                shutil.rmtree(path)
+            removed += 1
+        except OSError as e:
+            log(f"could not delete {path}: {e}")
+    log(f"deleted {removed} saved output entr{'y' if removed == 1 else 'ies'} under {OUT_DIR}")
+
+
 def main():
-    global _stop, OUT_DIR
+    global _stop, _last_purge, OUT_DIR
     if not OUT_DIR.is_absolute():
         OUT_DIR = Path.cwd() / OUT_DIR
 
@@ -1257,10 +1313,29 @@ def main():
     clean_stale_batches()
     heartbeat(force=True, restarted=True)
     while not _stop:
+        if _pause:
+            # The queue was stopped from the Recon page. Keep checking in so
+            # the page shows the worker online, and carry on when Resume
+            # removes the stop request.
+            heartbeat()
+            if _pause:
+                time.sleep(INTERVAL)
+                continue
+        if _purge and _purge != _last_purge:
+            token = _purge
+            purge_output()
+            _last_purge = token
+            heartbeat(force=True, purged=token)
+            continue
         jobs, claim_ok = claim_jobs()
         if not jobs:
             heartbeat()
             time.sleep(INTERVAL if claim_ok else min(INTERVAL * 3, 30))
+            continue
+        if _pause:
+            # Stop all may have landed while the jobs were being claimed; it
+            # cancels them in HuntDeck, so don't start work for them now.
+            log("queue stopped while claiming: not starting the claimed jobs")
             continue
         if len(jobs) == 1:
             run_one(jobs[0])
