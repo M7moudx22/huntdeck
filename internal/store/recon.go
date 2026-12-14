@@ -359,9 +359,31 @@ func (s *Store) ClaimReconJob(ctx context.Context, worker string) (*ReconJob, er
 			ts(s.Now().Add(-reconStaleAfter)), ts(s.Now().Add(-reconStaleAfter))); err != nil {
 			return fmt.Errorf("requeue stale recon jobs: %w", err)
 		}
+		// Run all programs queues one job per program and asks for them one
+		// at a time: while a job runs, every claim answers "nothing", so a
+		// worker's batch stops after the one it took.
+		var serial int
+		if err := t.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM settings WHERE key = ?`, reconSerialSetting).
+			Scan(&serial); err != nil {
+			return fmt.Errorf("read recon serial mode: %w", err)
+		}
+		if serial > 0 {
+			var running int
+			if err := t.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_jobs WHERE status = 'running'`).
+				Scan(&running); err != nil {
+				return fmt.Errorf("count running recon jobs: %w", err)
+			}
+			if running > 0 {
+				return nil
+			}
+		}
 		err := t.tx.QueryRowContext(ctx, `
 			SELECT id FROM recon_jobs WHERE status = 'queued' ORDER BY requested_at, id LIMIT 1`).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
+			if serial > 0 {
+				// The run-all queue has drained: later runs batch again.
+				return t.DeleteSetting(ctx, reconSerialSetting)
+			}
 			return nil
 		}
 		if err != nil {
@@ -553,6 +575,30 @@ func (s *Store) RequestReconStop(ctx context.Context) error {
 // ClearReconStop lets the workers carry on.
 func (s *Store) ClearReconStop(ctx context.Context) error {
 	return s.Write(ctx, func(t *Tx) error { return t.DeleteSetting(ctx, reconStopSetting) })
+}
+
+// reconSerialSetting makes the queue run one job at a time: Run all programs
+// sets it so a long list is worked through program by program instead of in
+// batches, and the queue clears it once it has drained.
+const reconSerialSetting = "recon.serial"
+
+// ReconSerial reports whether the queue is running one job at a time.
+func (s *Store) ReconSerial(ctx context.Context) (bool, error) {
+	set, err := s.Settings(ctx, "recon.")
+	if err != nil {
+		return false, err
+	}
+	return set[reconSerialSetting] != "", nil
+}
+
+// SetReconSerial turns one-at-a-time processing on (Run all programs) or off.
+func (s *Store) SetReconSerial(ctx context.Context, on bool) error {
+	return s.Write(ctx, func(t *Tx) error {
+		if !on {
+			return t.DeleteSetting(ctx, reconSerialSetting)
+		}
+		return t.PutSetting(ctx, reconSerialSetting, t.now)
+	})
 }
 
 // RequestReconPurge asks a worker to delete its saved output and returns

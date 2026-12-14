@@ -261,6 +261,63 @@ func TestReconStopResumeAndControl(t *testing.T) {
 	}
 }
 
+// Run all programs hands the queue out one job at a time: while one runs no
+// claim returns another, and the mode turns itself off once the queue is
+// empty so later runs can batch again.
+func TestReconSerialClaims(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	s := newTestStore(t, func() time.Time { return now })
+	var pid int64
+	if err := s.Write(ctx, func(tx *Tx) error {
+		var err error
+		pid, err = tx.UpsertProgram(ctx, "fake", platform.Program{
+			Handle: "hooli", Name: "Hooli", URL: "https://hooli.example/", State: "open"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for range 2 {
+		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconProgramJob,
+			Targets: []string{"hooli.example"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := s.SetReconSerial(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if serial, err := s.ReconSerial(ctx); err != nil || !serial {
+		t.Fatalf("serial after setting = %v, %v; want true", serial, err)
+	}
+	first, err := s.ClaimReconJob(ctx, "wsl")
+	if err != nil || first == nil || first.ID != ids[0] {
+		t.Fatalf("first claim = %+v, %v; want job %d", first, err, ids[0])
+	}
+	if again, err := s.ClaimReconJob(ctx, "wsl"); err != nil || again != nil {
+		t.Fatalf("second claim while the first runs = %+v, %v; want none", again, err)
+	}
+	if err := s.CancelReconJob(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.ClaimReconJob(ctx, "wsl")
+	if err != nil || second == nil || second.ID != ids[1] {
+		t.Fatalf("claim after the first ended = %+v, %v; want job %d", second, err, ids[1])
+	}
+	if err := s.CancelReconJob(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if job, err := s.ClaimReconJob(ctx, "wsl"); err != nil || job != nil {
+		t.Fatalf("claim on an empty queue = %+v, %v; want none", job, err)
+	}
+	if serial, err := s.ReconSerial(ctx); err != nil || serial {
+		t.Fatalf("serial after the queue drained = %v, %v; want false", serial, err)
+	}
+}
+
 // A running job is judged by its worker's heartbeat, not by how long it has
 // run: a batch may take more than the stale period while its worker is alive.
 func TestReconStaleFollowsWorkerHeartbeat(t *testing.T) {

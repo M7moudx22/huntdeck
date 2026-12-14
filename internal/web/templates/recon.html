@@ -38,6 +38,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
   <div class="panel-head">
     <h2>Queue control</h2>
     <span class="chip {{if .Stopped}}recon-canceled{{else}}recon-on{{end}}" data-recon-control-state>{{if .Stopped}}stopped{{else}}queue active{{end}}</span>
+    <span class="chip recon-queued" data-recon-control-serial title="Run all programs hands the queue out one program at a time until it drains"{{if not .Serial}} hidden{{end}}>one at a time</span>
     <span class="chip recon-queued" data-recon-control-purge title="The worker deletes its saved screenshots and responses when it next checks in"{{if not .PurgePending}} hidden{{end}}>delete files pending</span>
   </div>
   <div class="recon-totals">
@@ -48,7 +49,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
     <a class="fchip" href="/recon?status=canceled{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the canceled jobs"><b data-recon-total="canceled">{{num (index .StatusCounts "canceled")}}</b> canceled</a>
     <span class="recon-live" title="This panel follows the queue while the page is open"><span data-recon-control-updated>live</span></span>
   </div>
-  <p class="recon-lede">Click a count to filter the jobs below. The worker takes one job at a time, program by program.</p>
+  <p class="recon-lede">Click a count to filter the jobs below.</p>
   <div class="recon-actions">
     {{if not readOnly}}
     <form method="post" action="/recon/stop" data-confirm="Stop the queue? Every queued and running job is canceled, and the worker pauses after the request it is on. Resume all puts the canceled jobs back in the queue.">
@@ -72,7 +73,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
     </form>
     {{end}}
   </div>
-  <p class="muted small recon-note">Stop all cancels what is waiting and pauses the worker; Resume all starts it again with the canceled jobs. Run all programs makes one whole-program job per program with something in scope and resumes the queue. Delete saved files is carried out by the worker (HuntDeck mounts its output read-only), so it happens when the worker next checks in. Queueing a program also resumes a stopped queue.</p>
+  <p class="muted small recon-note">Stop all cancels what is waiting and pauses the worker; Resume all starts it again with the canceled jobs. Run all programs makes one whole-program job per program with something in scope, resumes the queue and hands the worker one program at a time until the list is done (the other runs batch several programs together). Delete saved files is carried out by the worker (HuntDeck mounts its output read-only), so it happens when the worker next checks in. Queueing a program also resumes a stopped queue.</p>
 </section>
 
 <section class="panel"{{if .Jobs}} data-recon-live{{end}}>

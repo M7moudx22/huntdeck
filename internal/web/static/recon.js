@@ -109,6 +109,7 @@
     if (!Object.keys(buttons).length) return; // a read-only copy has no controls
     const stateChip = panel.querySelector("[data-recon-control-state]");
     const purgeChip = panel.querySelector("[data-recon-control-purge]");
+    const serialChip = panel.querySelector("[data-recon-control-serial]");
     const updated = panel.querySelector("[data-recon-control-updated]");
     const nf = new Intl.NumberFormat();
     let pq = "";
@@ -144,6 +145,7 @@
         stateChip.className = "chip " + (q.stopped ? "recon-canceled" : "recon-on");
       }
       if (purgeChip) purgeChip.hidden = !q.purge_pending;
+      if (serialChip) serialChip.hidden = !q.serial;
       if (buttons.stop) buttons.stop.disabled = q.queued + q.running === 0;
       if (buttons.resume) buttons.resume.disabled = !q.stopped && q.canceled === 0;
       if (buttons.run) buttons.run.disabled = q.queueable === 0;

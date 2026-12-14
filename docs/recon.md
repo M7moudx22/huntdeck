@@ -41,8 +41,9 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   **Stop all** (cancels every queued and running job and asks the worker to
   pause after the request it is on), **Resume all** (puts the canceled jobs
   back in the queue and lets the worker carry on), **Run all programs** (one
-  whole-program job per program with something in scope, the worker still
-  running them one at a time), **Delete all jobs** (removes every job in
+  whole-program job per program with something in scope, handed to the worker
+  one program at a time until the list drains; other runs batch several
+  programs together), **Delete all jobs** (removes every job in
   every state, with its results and findings) and **Delete saved files**
   (asks the worker to delete its screenshots and responses; HuntDeck mounts
   that directory read-only, so the worker does it when it next checks in or
@@ -56,7 +57,9 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   greyed out, so the buttons always match the state the worker is in. Each
   count is also a button that filters the jobs below, and a ticker says when
   the panel last read the queue, so it is clear the counts are live even while
-  a long batch leaves them unchanged for a few minutes.
+  a long batch leaves them unchanged for a few minutes. While a run-all queue
+  is being worked through one program at a time, a **one at a time** chip sits
+  beside the queue's state.
 - **A clean slate.** **Delete all jobs** on the Recon page (with a
   confirmation) removes every run, probed host and subdomain. The worker's
   files stay on its disk until **Delete saved files** is used.

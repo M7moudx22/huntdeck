@@ -11,7 +11,8 @@ version.
   cancels every queued and running job and asks the worker to pause (a worker
   that is offline pauses when it next checks in), **Resume all** puts the
   canceled jobs back in the queue and lets it carry on, **Run all programs**
-  queues one whole-program job per program in a click, **Delete all jobs**
+  queues one whole-program job per program in a click and hands them to the
+  worker one at a time until the list drains, **Delete all jobs**
   removes every job in every state with its results and findings, and
   **Delete saved files** asks the worker to delete its screenshots and
   stored responses (HuntDeck mounts that directory read-only). The page shows

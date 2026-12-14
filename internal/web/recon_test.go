@@ -670,6 +670,46 @@ func TestReconStopResumeAndPurge(t *testing.T) {
 	}
 }
 
+// Run all programs queues every program and has the worker take them one at
+// a time; Delete all jobs turns that back off.
+func TestReconRunAllOneAtATime(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	if res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"all": {"1"}}, nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("queue all = %d", res.StatusCode)
+	}
+	var control reconControlJSON
+	_, body := doJSON(t, e, http.MethodGet, "/recon/control.json", nil)
+	if err := json.Unmarshal([]byte(body), &control); err != nil || !control.Serial || control.Queued == 0 {
+		t.Fatalf("control after queue all = %s", body)
+	}
+	_, page := e.do(c, http.MethodGet, "/recon", nil, nil)
+	if !strings.Contains(page, "one at a time") {
+		t.Error("the Recon page doesn't show that the queue runs one at a time")
+	}
+
+	_, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	var claim apiReconClaimJSON
+	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+		t.Fatalf("first claim = %s", body)
+	}
+	_, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	claim = apiReconClaimJSON{}
+	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job != nil {
+		t.Fatalf("second claim while one runs = %s", body)
+	}
+
+	if res, _ := e.do(c, http.MethodPost, "/recon/reset", nil, nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("reset = %d", res.StatusCode)
+	}
+	control = reconControlJSON{}
+	_, body = doJSON(t, e, http.MethodGet, "/recon/control.json", nil)
+	if err := json.Unmarshal([]byte(body), &control); err != nil || control.Serial || control.Total != 0 {
+		t.Fatalf("control after reset = %s", body)
+	}
+}
+
 // The Results page lists every program's subdomains and newest probed
 // hosts, and its raw buttons serve plain text across programs.
 func TestResultsPageAndRawLists(t *testing.T) {
