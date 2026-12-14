@@ -28,7 +28,8 @@ version.
   that is offline pauses when it next checks in), **Resume all** puts the
   canceled jobs back in the queue and lets it carry on, **Run all programs**
   queues one whole-program job per program in a click and hands them to the
-  worker one at a time until the list drains, **Delete all jobs**
+  worker ten programs at a time until the list drains (clicking again while
+  the list is queued changes the pace), **Delete all jobs**
   removes every job in every state with its results and findings, and
   **Delete saved files** asks the worker to delete its screenshots and
   stored responses (HuntDeck mounts that directory read-only). The page shows
@@ -64,7 +65,7 @@ version.
   count matches Programs; a header checkbox selects the page and **Queue all**
   makes one whole-program run for every program with a domain, each still
   probed with httpx. The worker batches queued jobs: one subfinder (`-dL`) and
-  one httpx (`-l`) cover up to 20 programs or 100 domains, and the found hosts
+  one httpx (`-l`) cover up to 10 programs or 100 domains, and the found hosts
   are split back to the program each belongs to (`HUNTDECK_RECON_BATCH_JOBS`,
   `HUNTDECK_RECON_BATCH_DOMAINS`), so a large queue is tens of commands rather
   than one per program; a program with more than 50 domains runs in chunks so

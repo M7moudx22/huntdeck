@@ -109,7 +109,7 @@
     if (!Object.keys(buttons).length) return; // a read-only copy has no controls
     const stateChip = panel.querySelector("[data-recon-control-state]");
     const purgeChip = panel.querySelector("[data-recon-control-purge]");
-    const serialChip = panel.querySelector("[data-recon-control-serial]");
+    const parallelChip = panel.querySelector("[data-recon-control-parallel]");
     const updated = panel.querySelector("[data-recon-control-updated]");
     const nf = new Intl.NumberFormat();
     let pq = "";
@@ -145,15 +145,20 @@
         stateChip.className = "chip " + (q.stopped ? "recon-canceled" : "recon-on");
       }
       if (purgeChip) purgeChip.hidden = !q.purge_pending;
-      if (serialChip) serialChip.hidden = !q.serial;
+      if (parallelChip) {
+        parallelChip.hidden = !q.parallel;
+        if (q.parallel) parallelChip.textContent = q.parallel === 1 ? "one at a time" : nf.format(q.parallel) + " at a time";
+      }
       if (buttons.stop) buttons.stop.disabled = q.queued + q.running === 0;
       if (buttons.resume) buttons.resume.disabled = !q.stopped && q.canceled === 0;
       if (buttons.run) buttons.run.disabled = q.queueable === 0;
       if (buttons.purge) buttons.purge.disabled = Boolean(q.purge_pending);
       if (buttons.delete) buttons.delete.disabled = q.total === 0;
       if (runForm && q.queueable !== undefined) {
+        const pace = !q.parallel ? "ten at a time"
+          : q.parallel === 1 ? "one at a time" : nf.format(q.parallel) + " at a time";
         runForm.dataset.confirm = "Queue a whole-program run for all " + nf.format(q.queueable) +
-          " programs that have something in scope? The worker runs them one at a time.";
+          " programs that have something in scope? The worker runs them " + pace + ".";
       }
     }
 

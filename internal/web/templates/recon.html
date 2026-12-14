@@ -38,7 +38,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
   <div class="panel-head">
     <h2>Queue control</h2>
     <span class="chip {{if .Stopped}}recon-canceled{{else}}recon-on{{end}}" data-recon-control-state>{{if .Stopped}}stopped{{else}}queue active{{end}}</span>
-    <span class="chip recon-queued" data-recon-control-serial title="Run all programs hands the queue out one program at a time until it drains"{{if not .Serial}} hidden{{end}}>one at a time</span>
+    <span class="chip recon-queued" data-recon-control-parallel title="Run all programs hands the queue out this many programs at a time until it drains"{{if not .Parallel}} hidden{{end}}>{{if .Parallel}}{{.Parallel}}{{else}}10{{end}} at a time</span>
     <span class="chip recon-queued" data-recon-control-purge title="The worker deletes its saved screenshots and responses when it next checks in"{{if not .PurgePending}} hidden{{end}}>delete files pending</span>
   </div>
   <div class="recon-totals">
@@ -58,10 +58,11 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
     <form method="post" action="/recon/resume" data-confirm="Resume the queue? Every canceled job goes back in the queue and the worker carries on with the oldest one.">
       <button type="submit" class="button secondary" data-recon-control-button="resume"{{if and (not .Stopped) (not (index .StatusCounts "canceled"))}} disabled{{end}}><svg class="i"><use href="#i-refresh"/></svg>Resume all</button>
     </form>
-    <form method="post" action="/recon/start" data-confirm="Queue a whole-program run for all {{num .Queueable}} programs that have something in scope? The worker runs them one at a time.">
+    <form method="post" action="/recon/start" data-confirm="Queue a whole-program run for all {{num .Queueable}} programs that have something in scope? The worker runs them ten at a time.">
       <input type="hidden" name="next" value="{{.Next}}">
       <input type="hidden" name="pq" value="{{.ProgramQuery}}">
       <input type="hidden" name="all" value="1">
+      <input type="hidden" name="parallel" value="10">
       <button type="submit" class="button" data-recon-control-button="run"{{if not .Queueable}} disabled{{end}}><svg class="i"><use href="#i-search"/></svg>Run all programs</button>
     </form>
     <span class="grow"></span>
@@ -73,7 +74,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
     </form>
     {{end}}
   </div>
-  <p class="muted small recon-note">Stop all cancels what is waiting and pauses the worker; Resume all starts it again with the canceled jobs. Run all programs makes one whole-program job per program with something in scope, resumes the queue and hands the worker one program at a time until the list is done (the other runs batch several programs together). Delete saved files is carried out by the worker (HuntDeck mounts its output read-only), so it happens when the worker next checks in. Queueing a program also resumes a stopped queue.</p>
+  <p class="muted small recon-note">Stop all cancels what is waiting and pauses the worker; Resume all starts it again with the canceled jobs. Run all programs makes one whole-program job per program with something in scope, resumes the queue and hands the worker ten programs at a time until the list is done; clicking it again while the list is queued changes the pace without losing finished runs. Delete saved files is carried out by the worker (HuntDeck mounts its output read-only), so it happens when the worker next checks in. Queueing a program also resumes a stopped queue.</p>
 </section>
 
 <section class="panel"{{if .Jobs}} data-recon-live{{end}}>
@@ -132,7 +133,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
         <input type="text" name="target" placeholder="example.com or https://app.example.com" autocomplete="off" spellcheck="false" maxlength="2048">
       </label>
       <button type="submit" class="button"><svg class="i"><use href="#i-search"/></svg>Queue selected</button>
-      <button type="submit" class="button secondary" name="all" value="1" data-confirm="Queue a run for all {{num .Queueable}} programs that have a target? Wildcard assets are subdomain-enumerated and every URL, domain and IP is probed. Each program gets its own job and the worker runs them one at a time."><svg class="i"><use href="#i-search"/></svg>Queue all {{num .Queueable}} programs</button>
+      <button type="submit" class="button secondary" name="all" value="1" data-confirm="Queue a run for all {{num .Queueable}} programs that have a target? Wildcard assets are subdomain-enumerated and every URL, domain and IP is probed. Each program gets its own job and the worker runs them ten at a time."><svg class="i"><use href="#i-search"/></svg>Queue all {{num .Queueable}} programs</button>
     </div>
     <p class="muted small recon-note">A run enumerates subdomains only for wildcards, then HTTP-probes every URL, domain and IP in scope with httpx. Queue all makes one job per program ({{num .Queueable}} of the {{num .ProgramPager.Total}} open programs matching the filter have something to run); it skips programs with a run already queued or running. It may take a long time for the worker to get through them.</p>
   </form>

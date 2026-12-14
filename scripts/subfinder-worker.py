@@ -47,7 +47,7 @@ Settings (environment variables):
     HUNTDECK_KEEP_RUNS        how many of a program's latest runs to keep on
                               this disk (default 2; 0 keeps every run)
     HUNTDECK_RECON_BATCH_JOBS how many queued jobs one subfinder and httpx run
-                              covers (default 20; 1 or 0 turns batching off)
+                              covers (default 10; 1 or 0 turns batching off)
     HUNTDECK_RECON_BATCH_DOMAINS  the batch's domain budget: stop claiming
                               once it is reached (default 100; 0 = no cap)
     HUNTDECK_RECON_BATCH_CIDR_HOSTS  the batch's IP-range budget: stop
@@ -135,7 +135,7 @@ KEEP_RUNS = int(os.environ.get("HUNTDECK_KEEP_RUNS", "2"))
 # batching off; 0 domains means no domain cap. subfinder's timeout applies
 # to the whole batch, so keep the domain budget well inside it (its default
 # of an hour is about a minute per domain).
-BATCH_JOBS = int(os.environ.get("HUNTDECK_RECON_BATCH_JOBS", "20"))
+BATCH_JOBS = int(os.environ.get("HUNTDECK_RECON_BATCH_JOBS", "10"))
 BATCH_DOMAINS = int(os.environ.get("HUNTDECK_RECON_BATCH_DOMAINS", "100"))
 # IP ranges count against a batch too: 20 jobs of a /16 each would put over a
 # million addresses in one httpx run, past its timeout and the machine's
@@ -149,7 +149,7 @@ CIDR_HOSTS = max(0, int(os.environ.get("HUNTDECK_RECON_CIDR_HOSTS", "65536")))
 # addresses of a large range say nothing (they're mostly the network's own
 # reserved space), so probing them would be noise, not coverage.
 IPV6_MAX_ADDRESSES = 4096
-VERSION = "9"
+VERSION = "10"
 MAX_RESULTS = 200000
 MAX_PROBE_LINES = 20000
 HEARTBEAT_EVERY = 10  # seconds while a run is going; also how soon a stop reaches it

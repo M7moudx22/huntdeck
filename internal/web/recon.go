@@ -54,7 +54,7 @@ type reconData struct {
 	Next         string // where a queued job returns to: this page as it is
 	Stopped      bool   // the queue is paused and the worker won't take a new job
 	PurgePending bool   // a request to delete the worker's saved output is waiting
-	Serial       bool   // Run all programs is working through the queue one job at a time
+	Parallel     int    // how many jobs Run all programs hands out at once (0: no run-all)
 }
 
 // programReconView is a program's Subdomains tab: everything found for it,
@@ -123,7 +123,7 @@ func (s *server) recon(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	serial, err := s.Store.ReconSerial(ctx)
+	parallel, err := s.Store.ReconParallel(ctx)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -134,7 +134,7 @@ func (s *server) recon(w http.ResponseWriter, r *http.Request) {
 		Status: status, Programs: programs, ProgramPager: newPagerParam(r, "pp", programsPerPage, programTotal),
 		ProgramQuery: pq, Queueable: queueable, Next: r.URL.RequestURI(),
 		TotalJobs: totalJobs(counts),
-		Stopped:   stopped, PurgePending: purge != "", Serial: serial,
+		Stopped:   stopped, PurgePending: purge != "", Parallel: parallel,
 	}})
 }
 
@@ -428,6 +428,16 @@ func (s *server) reconStart(w http.ResponseWriter, r *http.Request) {
 	}
 	next := safeReconNext(r.FormValue("next"))
 	all := r.FormValue("all") != ""
+	// Run all programs hands out ten programs at a time by default; a
+	// caller may ask for another pace with parallel=N.
+	parallel := 10
+	if all {
+		if v := strings.TrimSpace(r.FormValue("parallel")); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 100 {
+				parallel = n
+			}
+		}
+	}
 	var created, active int
 	var err error
 	if all {
@@ -471,10 +481,10 @@ func (s *server) reconStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if all {
-			// A whole-list run goes program by program; the queue clears
-			// this once it has drained, so later runs batch again.
-			if err := s.Store.SetReconSerial(r.Context(), true); err != nil {
-				s.Log.Error("set recon serial mode", "err", err)
+			// A whole-list run hands out this many programs at a time; the
+			// queue clears it once it has drained, so later runs batch again.
+			if err := s.Store.SetReconParallel(r.Context(), parallel); err != nil {
+				s.Log.Error("set recon parallel mode", "err", err)
 				redirectRecon(w, r, next, "err=recon-failed")
 				return
 			}
@@ -482,6 +492,14 @@ func (s *server) reconStart(w http.ResponseWriter, r *http.Request) {
 		redirectRecon(w, r, next, "msg=recon-queued")
 	case active > 0:
 		if all {
+			// Clicking again while the list is already queued still changes
+			// its pace, so a queue started one at a time can go ten at a
+			// time without deleting what finished.
+			if err := s.Store.SetReconParallel(r.Context(), parallel); err != nil {
+				s.Log.Error("set recon parallel mode", "err", err)
+				redirectRecon(w, r, next, "err=recon-failed")
+				return
+			}
 			redirectRecon(w, r, next, "msg=recon-all-active")
 			return
 		}
@@ -532,7 +550,7 @@ type reconControlJSON struct {
 	Queueable    int  `json:"queueable"`
 	Stopped      bool `json:"stopped"`
 	PurgePending bool `json:"purge_pending"`
-	Serial       bool `json:"serial"`
+	Parallel     int  `json:"parallel"` // Run all programs' jobs at once (0: no run-all)
 	Online       bool `json:"online"`
 }
 
@@ -560,7 +578,7 @@ func (s *server) reconControlState(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	serial, err := s.Store.ReconSerial(ctx)
+	parallel, err := s.Store.ReconParallel(ctx)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -576,7 +594,7 @@ func (s *server) reconControlState(w http.ResponseWriter, r *http.Request) {
 		Queued: counts[store.ReconQueued], Running: counts[store.ReconRunning],
 		Done: counts[store.ReconDone], Failed: counts[store.ReconFailed],
 		Canceled: counts[store.ReconCanceled], Total: totalJobs(counts),
-		Queueable: queueable, Stopped: stopped, PurgePending: purge != "", Serial: serial, Online: online,
+		Queueable: queueable, Stopped: stopped, PurgePending: purge != "", Parallel: parallel, Online: online,
 	}); err != nil {
 		s.serverError(w, r, err)
 	}
@@ -670,8 +688,8 @@ func (s *server) reconReset(w http.ResponseWriter, r *http.Request) {
 		redirectRecon(w, r, "/recon", "err=recon-failed")
 		return
 	}
-	if err := s.Store.SetReconSerial(ctx, false); err != nil {
-		s.Log.Error("clear recon serial mode", "err", err)
+	if err := s.Store.SetReconParallel(ctx, 0); err != nil {
+		s.Log.Error("clear recon parallel mode", "err", err)
 		redirectRecon(w, r, "/recon", "err=recon-failed")
 		return
 	}

@@ -686,9 +686,9 @@ func TestReconStopResumeAndPurge(t *testing.T) {
 	}
 }
 
-// Run all programs queues every program and has the worker take them one at
+// Run all programs queues every program and has the worker take them ten at
 // a time; Delete all jobs turns that back off.
-func TestReconRunAllOneAtATime(t *testing.T) {
+func TestReconRunAllTenAtATime(t *testing.T) {
 	t.Parallel()
 	e := newTestEnv(t)
 	c := e.client()
@@ -697,23 +697,26 @@ func TestReconRunAllOneAtATime(t *testing.T) {
 	}
 	var control reconControlJSON
 	_, body := doJSON(t, e, http.MethodGet, "/recon/control.json", nil)
-	if err := json.Unmarshal([]byte(body), &control); err != nil || !control.Serial || control.Queued == 0 {
+	if err := json.Unmarshal([]byte(body), &control); err != nil || control.Parallel != 10 || control.Queued == 0 {
 		t.Fatalf("control after queue all = %s", body)
 	}
 	_, page := e.do(c, http.MethodGet, "/recon", nil, nil)
-	if !strings.Contains(page, "one at a time") {
-		t.Error("the Recon page doesn't show that the queue runs one at a time")
+	if !strings.Contains(page, "10 at a time") || strings.Contains(page, "one at a time") {
+		t.Error("the Recon page doesn't show that the queue runs ten at a time")
 	}
 
-	_, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
-	var claim apiReconClaimJSON
-	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
-		t.Fatalf("first claim = %s", body)
+	// Both programs are claimed: ten at a time doesn't mean one.
+	for range 2 {
+		_, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+		var claim apiReconClaimJSON
+		if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+			t.Fatalf("claim = %s", body)
+		}
 	}
 	_, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
-	claim = apiReconClaimJSON{}
+	claim := apiReconClaimJSON{}
 	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job != nil {
-		t.Fatalf("second claim while one runs = %s", body)
+		t.Fatalf("claim on an empty queue = %s", body)
 	}
 
 	if res, _ := e.do(c, http.MethodPost, "/recon/reset", nil, nil); res.StatusCode != http.StatusSeeOther {
@@ -721,7 +724,7 @@ func TestReconRunAllOneAtATime(t *testing.T) {
 	}
 	control = reconControlJSON{}
 	_, body = doJSON(t, e, http.MethodGet, "/recon/control.json", nil)
-	if err := json.Unmarshal([]byte(body), &control); err != nil || control.Serial || control.Total != 0 {
+	if err := json.Unmarshal([]byte(body), &control); err != nil || control.Parallel != 0 || control.Total != 0 {
 		t.Fatalf("control after reset = %s", body)
 	}
 }

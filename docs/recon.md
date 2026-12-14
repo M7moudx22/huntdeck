@@ -40,8 +40,8 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   checkboxes, a **Select all** box in its header, and an optional target; the
   picker pages through every open program 100 at a time, with Previous / Next
   links, and a filter searches them. **Queue all N programs** makes one
-  whole-program job for every open program with a host or URL in scope, in
-  one click (the worker still runs them one at a time). Every open program is
+  whole-program job for every open program with something in scope, in
+  one click (the worker takes them ten at a time). Every open program is
   listed, including the ones with nothing to run: they show a **no targets**
   chip instead of a checkbox.
 - **Only what's in scope.** Every target is checked against the program's
@@ -53,8 +53,10 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   pause after the request it is on), **Resume all** (puts the canceled jobs
   back in the queue and lets the worker carry on), **Run all programs** (one
   whole-program job per program with something in scope, handed to the worker
-  one program at a time until the list drains; other runs batch several
-  programs together), **Delete all jobs** (removes every job in
+  ten programs at a time until the list drains, so they are enumerated and
+  probed in one batch; clicking it again while the list is queued changes the
+  pace without losing finished runs; other runs batch several programs
+  together), **Delete all jobs** (removes every job in
   every state, with its results and findings) and **Delete saved files**
   (asks the worker to delete its screenshots and responses; HuntDeck mounts
   that directory read-only, so the worker does it when it next checks in or
@@ -69,7 +71,7 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   count is also a button that filters the jobs below, and a ticker says when
   the panel last read the queue, so it is clear the counts are live even while
   a long batch leaves them unchanged for a few minutes. While a run-all queue
-  is being worked through one program at a time, a **one at a time** chip sits
+  is being worked through ten programs at a time, a **10 at a time** chip sits
   beside the queue's state.
 - **A clean slate.** **Delete all jobs** on the Recon page (with a
   confirmation) removes every run, probed host and subdomain. The worker's
@@ -120,7 +122,7 @@ HuntDeck: the Recon page shows it online, and queued jobs go to it.
 | `HUNTDECK_HTTPX_SHOT_ATTEMPTS` | `2` | Rounds of the pass: hosts still without a capture are tried again |
 | `HUNTDECK_HTTPX_SHOT_CODES` | `all` | Which hosts get a capture: `all`, or `answered` to skip 404, 410 and 5xx pages |
 | `HUNTDECK_KEEP_RUNS` | `2` | How many of a program's latest runs to keep, in HuntDeck and on disk (`0` keeps every run) |
-| `HUNTDECK_RECON_BATCH_JOBS` | `20` | How many queued jobs one subfinder and httpx run covers (`0` or `1` turns batching off) |
+| `HUNTDECK_RECON_BATCH_JOBS` | `10` | How many queued jobs one subfinder and httpx run covers (`0` or `1` turns batching off) |
 | `HUNTDECK_RECON_BATCH_DOMAINS` | `100` | A batch's domain budget: stop claiming when the combined targets reach it (`0` = no cap) |
 | `HUNTDECK_RECON_CIDR_HOSTS` | `65536` | Addresses one job expands from its IP ranges; a larger range is cut off and the job's log says so |
 | `HUNTDECK_RECON_BATCH_CIDR_HOSTS` | `65536` | A batch's IP-range budget: stop claiming when the combined ranges reach it (`0` = no cap) |
@@ -323,7 +325,7 @@ For a single domain the worker runs `subfinder -d <domain> … -o <file>`;
 for several it writes a target list and runs `subfinder -dL <list> … -o
 <file>`.
 
-When several jobs are queued, the worker claims a batch of them (20 jobs or
+When several jobs are queued, the worker claims a batch of them (10 jobs or
 100 wildcard domains by default, whichever comes first), puts **all** their
 wildcards in one `-dL` list, runs subfinder once, then probes every host the
 batch found plus every direct probe target, expanded IP range and wildcard-host

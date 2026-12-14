@@ -261,10 +261,10 @@ func TestReconStopResumeAndControl(t *testing.T) {
 	}
 }
 
-// Run all programs hands the queue out one job at a time: while one runs no
-// claim returns another, and the mode turns itself off once the queue is
-// empty so later runs can batch again.
-func TestReconSerialClaims(t *testing.T) {
+// Run all programs hands the queue out up to ten jobs at a time: claims
+// return jobs until ten run, then stop until one ends, and the pace turns
+// itself off once the queue is empty so later runs batch again.
+func TestReconParallelClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
@@ -279,7 +279,7 @@ func TestReconSerialClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ids []int64
-	for range 2 {
+	for range 12 {
 		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconProgramJob,
 			Targets: []string{"hooli.example"}})
 		if err != nil {
@@ -287,34 +287,63 @@ func TestReconSerialClaims(t *testing.T) {
 		}
 		ids = append(ids, id)
 	}
-	if err := s.SetReconSerial(ctx, true); err != nil {
+	if err := s.SetReconParallel(ctx, 10); err != nil {
 		t.Fatal(err)
 	}
-	if serial, err := s.ReconSerial(ctx); err != nil || !serial {
-		t.Fatalf("serial after setting = %v, %v; want true", serial, err)
+	if n, err := s.ReconParallel(ctx); err != nil || n != 10 {
+		t.Fatalf("parallel after setting = %d, %v; want 10", n, err)
 	}
-	first, err := s.ClaimReconJob(ctx, "wsl")
-	if err != nil || first == nil || first.ID != ids[0] {
-		t.Fatalf("first claim = %+v, %v; want job %d", first, err, ids[0])
+	var running []int64
+	for i := range 10 {
+		job, err := s.ClaimReconJob(ctx, "wsl")
+		if err != nil || job == nil || job.ID != ids[i] {
+			t.Fatalf("claim %d = %+v, %v; want job %d", i, job, err, ids[i])
+		}
+		running = append(running, job.ID)
 	}
 	if again, err := s.ClaimReconJob(ctx, "wsl"); err != nil || again != nil {
-		t.Fatalf("second claim while the first runs = %+v, %v; want none", again, err)
+		t.Fatalf("claim with ten running = %+v, %v; want none", again, err)
 	}
-	if err := s.CancelReconJob(ctx, first.ID); err != nil {
+	// Finishing one makes room for the next queued job.
+	if err := s.CancelReconJob(ctx, running[0]); err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.ClaimReconJob(ctx, "wsl")
-	if err != nil || second == nil || second.ID != ids[1] {
-		t.Fatalf("claim after the first ended = %+v, %v; want job %d", second, err, ids[1])
+	running = running[1:]
+	next, err := s.ClaimReconJob(ctx, "wsl")
+	if err != nil || next == nil || next.ID != ids[10] {
+		t.Fatalf("claim after one ended = %+v, %v; want job %d", next, err, ids[10])
 	}
-	if err := s.CancelReconJob(ctx, second.ID); err != nil {
+	running = append(running, next.ID)
+	for _, id := range running {
+		if err := s.CancelReconJob(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last, err := s.ClaimReconJob(ctx, "wsl")
+	if err != nil || last == nil || last.ID != ids[11] {
+		t.Fatalf("last claim = %+v, %v; want job %d", last, err, ids[11])
+	}
+	if err := s.CancelReconJob(ctx, last.ID); err != nil {
 		t.Fatal(err)
 	}
 	if job, err := s.ClaimReconJob(ctx, "wsl"); err != nil || job != nil {
 		t.Fatalf("claim on an empty queue = %+v, %v; want none", job, err)
 	}
-	if serial, err := s.ReconSerial(ctx); err != nil || serial {
-		t.Fatalf("serial after the queue drained = %v, %v; want false", serial, err)
+	if n, err := s.ReconParallel(ctx); err != nil || n != 0 {
+		t.Fatalf("parallel after the queue drained = %d, %v; want 0", n, err)
+	}
+	// The old serial switch now means the same ten-at-a-time run-all pace.
+	if err := s.Write(ctx, func(tx *Tx) error { return tx.PutSetting(ctx, reconSerialSetting, "old") }); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ReconParallel(ctx); err != nil || n != 10 {
+		t.Fatalf("parallel with the old serial switch = %d, %v; want 10", n, err)
+	}
+	if err := s.SetReconParallel(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ReconParallel(ctx); err != nil || n != 0 {
+		t.Fatalf("parallel after clearing = %d, %v; want 0", n, err)
 	}
 }
 

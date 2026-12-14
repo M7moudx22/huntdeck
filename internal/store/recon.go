@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -395,29 +396,32 @@ func (s *Store) ClaimReconJob(ctx context.Context, worker string) (*ReconJob, er
 			ts(s.Now().Add(-reconStaleAfter)), ts(s.Now().Add(-reconStaleAfter))); err != nil {
 			return fmt.Errorf("requeue stale recon jobs: %w", err)
 		}
-		// Run all programs queues one job per program and asks for them one
-		// at a time: while a job runs, every claim answers "nothing", so a
-		// worker's batch stops after the one it took.
-		var serial int
-		if err := t.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM settings WHERE key = ?`, reconSerialSetting).
-			Scan(&serial); err != nil {
-			return fmt.Errorf("read recon serial mode: %w", err)
+		// Run all programs queues one job per program and hands out up to
+		// parallel of them at once (ten, unless the old one-at-a-time
+		// switch is still set): while that many run, every claim answers
+		// "nothing", so a worker's batch stops there.
+		parallel, err := readReconParallel(ctx, t.tx)
+		if err != nil {
+			return err
 		}
-		if serial > 0 {
+		if parallel > 0 {
 			var running int
 			if err := t.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_jobs WHERE status = 'running'`).
 				Scan(&running); err != nil {
 				return fmt.Errorf("count running recon jobs: %w", err)
 			}
-			if running > 0 {
+			if running >= parallel {
 				return nil
 			}
 		}
-		err := t.tx.QueryRowContext(ctx, `
+		err = t.tx.QueryRowContext(ctx, `
 			SELECT id FROM recon_jobs WHERE status = 'queued' ORDER BY requested_at, id LIMIT 1`).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
-			if serial > 0 {
+			if parallel > 0 {
 				// The run-all queue has drained: later runs batch again.
+				if err := t.DeleteSetting(ctx, reconParallelSetting); err != nil {
+					return err
+				}
 				return t.DeleteSetting(ctx, reconSerialSetting)
 			}
 			return nil
@@ -613,27 +617,75 @@ func (s *Store) ClearReconStop(ctx context.Context) error {
 	return s.Write(ctx, func(t *Tx) error { return t.DeleteSetting(ctx, reconStopSetting) })
 }
 
-// reconSerialSetting makes the queue run one job at a time: Run all programs
-// sets it so a long list is worked through program by program instead of in
-// batches, and the queue clears it once it has drained.
-const reconSerialSetting = "recon.serial"
+// reconParallelSetting is how many whole-program jobs Run all programs hands
+// the worker at once; the queue clears it once the list has drained.
+// reconSerialSetting is the old switch Run all programs set before it batched;
+// it is read as the same ten-per-batch pace so an install that upgrades
+// mid-queue keeps moving, and is dropped when the queue drains.
+const (
+	reconParallelSetting = "recon.parallel"
+	reconSerialSetting   = "recon.serial"
+)
 
-// ReconSerial reports whether the queue is running one job at a time.
-func (s *Store) ReconSerial(ctx context.Context) (bool, error) {
-	set, err := s.Settings(ctx, "recon.")
-	if err != nil {
-		return false, err
+// readReconParallel is the claim's view of the run-all pace: the parallel
+// setting when set, else ten for the old serial switch, else 0 (no cap).
+func readReconParallel(ctx context.Context, tx *sql.Tx) (int, error) {
+	var parallel sql.NullInt64
+	err := tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?`,
+		reconParallelSetting).Scan(&parallel)
+	switch {
+	case err == nil:
+		if parallel.Valid && parallel.Int64 > 0 {
+			return int(parallel.Int64), nil
+		}
+	case !errors.Is(err, sql.ErrNoRows):
+		return 0, fmt.Errorf("read recon parallel mode: %w", err)
 	}
-	return set[reconSerialSetting] != "", nil
+	var serial int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM settings WHERE key = ?`, reconSerialSetting).
+		Scan(&serial); err != nil {
+		return 0, fmt.Errorf("read recon serial mode: %w", err)
+	}
+	if serial > 0 {
+		return defaultReconParallel, nil
+	}
+	return 0, nil
 }
 
-// SetReconSerial turns one-at-a-time processing on (Run all programs) or off.
-func (s *Store) SetReconSerial(ctx context.Context, on bool) error {
-	return s.Write(ctx, func(t *Tx) error {
-		if !on {
-			return t.DeleteSetting(ctx, reconSerialSetting)
+// defaultReconParallel is how many programs Run all programs hands out at a
+// time unless it is told otherwise.
+const defaultReconParallel = 10
+
+// ReconParallel is how many jobs Run all programs hands out at once: 0 when
+// the queue isn't working through a run-all, else its number (ten from the
+// old serial switch).
+func (s *Store) ReconParallel(ctx context.Context) (int, error) {
+	set, err := s.Settings(ctx, "recon.")
+	if err != nil {
+		return 0, err
+	}
+	if v := strings.TrimSpace(set[reconParallelSetting]); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n, nil
 		}
-		return t.PutSetting(ctx, reconSerialSetting, t.now)
+	}
+	if set[reconSerialSetting] != "" {
+		return defaultReconParallel, nil
+	}
+	return 0, nil
+}
+
+// SetReconParallel makes Run all programs hand out up to n jobs at once, or
+// clears the limit when n <= 0. It replaces the old one-at-a-time switch.
+func (s *Store) SetReconParallel(ctx context.Context, n int) error {
+	return s.Write(ctx, func(t *Tx) error {
+		if err := t.DeleteSetting(ctx, reconSerialSetting); err != nil {
+			return err
+		}
+		if n <= 0 {
+			return t.DeleteSetting(ctx, reconParallelSetting)
+		}
+		return t.PutSetting(ctx, reconParallelSetting, strconv.Itoa(n))
 	})
 }
 
