@@ -580,9 +580,22 @@ func TestReconStopResumeAndPurge(t *testing.T) {
 		}
 	}
 
+	// The control panel's poll carries the counts and state the page shows,
+	// so its buttons follow the queue without a reload.
+	_, body = doJSON(t, e, http.MethodGet, "/recon/control.json", nil)
+	var control reconControlJSON
+	if err := json.Unmarshal([]byte(body), &control); err != nil || control.Queued == 0 ||
+		control.Total != control.Queued+control.Running+control.Done+control.Failed+control.Canceled || control.Stopped {
+		t.Fatalf("control = %s", body)
+	}
+
 	res, _ := e.do(c, http.MethodPost, "/recon/stop", nil, nil)
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?msg=recon-stopped" {
 		t.Fatalf("stop = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	_, body = doJSON(t, e, http.MethodGet, "/recon/control.json", nil)
+	if err := json.Unmarshal([]byte(body), &control); err != nil || !control.Stopped || control.Canceled == 0 || control.Queued != 0 {
+		t.Fatalf("control after stop = %s", body)
 	}
 	var reply apiReconHeartbeatReplyJSON
 	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/worker", apiReconHeartbeatJSON{Name: "wsl"})

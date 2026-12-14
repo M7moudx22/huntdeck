@@ -9,6 +9,7 @@
   initProbe();
   initTabs();
   initCollapse();
+  initControl();
 
   const unfinished = new Set(["queued", "running"]);
   const terminal = new Set(["done", "failed", "canceled"]);
@@ -93,6 +94,86 @@
     else start();
   });
   start();
+
+  // Queue control panel: its counts and which buttons apply follow the queue
+  // while the page is open, so Stop all greys out once nothing is waiting and
+  // Resume all lights up once the queue is stopped, without a reload.
+  function initControl() {
+    const panel = document.querySelector("[data-recon-control]");
+    if (!panel) return;
+    const runForm = panel.querySelector('form[action="/recon/start"]');
+    const buttons = {};
+    for (const b of panel.querySelectorAll("[data-recon-control-button]")) {
+      buttons[b.dataset.reconControlButton] = b;
+    }
+    if (!Object.keys(buttons).length) return; // a read-only copy has no controls
+    const stateChip = panel.querySelector("[data-recon-control-state]");
+    const purgeChip = panel.querySelector("[data-recon-control-purge]");
+    const totals = {};
+    for (const el of panel.querySelectorAll("[data-recon-total]")) {
+      totals[el.dataset.reconTotal] = el;
+    }
+    const nf = new Intl.NumberFormat();
+    let pq = "";
+    if (runForm) {
+      const input = runForm.querySelector('input[name="pq"]');
+      if (input) pq = input.value;
+    }
+    let timer = 0;
+
+    function apply(q) {
+      for (const [k, el] of Object.entries(totals)) {
+        if (q[k] !== undefined) el.textContent = nf.format(q[k]);
+      }
+      if (stateChip) {
+        stateChip.textContent = q.stopped ? "stopped" : "queue active";
+        stateChip.className = "chip " + (q.stopped ? "recon-canceled" : "recon-on");
+      }
+      if (purgeChip) purgeChip.hidden = !q.purge_pending;
+      if (buttons.stop) buttons.stop.disabled = q.queued + q.running === 0;
+      if (buttons.resume) buttons.resume.disabled = !q.stopped && q.canceled === 0;
+      if (buttons.run) buttons.run.disabled = q.queueable === 0;
+      if (buttons.purge) buttons.purge.disabled = Boolean(q.purge_pending);
+      if (buttons.delete) buttons.delete.disabled = q.total === 0;
+      if (runForm && q.queueable !== undefined) {
+        runForm.dataset.confirm = "Queue a whole-program run for all " + nf.format(q.queueable) +
+          " programs that have something in scope? The worker runs them one at a time.";
+      }
+    }
+
+    async function poll() {
+      let q;
+      try {
+        const res = await fetch("/recon/control.json" + (pq ? "?pq=" + encodeURIComponent(pq) : ""), {
+          headers: { Accept: "application/json" },
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        q = await res.json();
+      } catch {
+        return;
+      }
+      if (q) apply(q);
+    }
+
+    function start() {
+      if (timer) return;
+      poll();
+      timer = setInterval(poll, 4000);
+    }
+
+    function halt() {
+      if (timer) clearInterval(timer);
+      timer = 0;
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) halt();
+      else start();
+    });
+    start();
+  }
 
   // Probe table: hovering a value (port, status, title, tech, length, server,
   // CNAME or IP) previews the screenshot httpx took of that host; clicking one

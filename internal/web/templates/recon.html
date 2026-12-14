@@ -34,40 +34,40 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
   {{else if .Online}}<p class="muted small">The worker hasn't sent its details yet.</p>{{end}}
 </section>
 
-<section class="panel recon-control">
+<section class="panel recon-control" data-recon-control>
   <div class="panel-head">
     <h2>Queue control</h2>
-    {{if .Stopped}}<span class="chip recon-canceled">stopped</span>{{else}}<span class="chip recon-on">queue active</span>{{end}}
-    {{if .PurgePending}}<span class="chip recon-queued" title="The worker deletes its saved screenshots and responses when it next checks in">delete files pending</span>{{end}}
+    <span class="chip {{if .Stopped}}recon-canceled{{else}}recon-on{{end}}" data-recon-control-state>{{if .Stopped}}stopped{{else}}queue active{{end}}</span>
+    <span class="chip recon-queued" data-recon-control-purge title="The worker deletes its saved screenshots and responses when it next checks in"{{if not .PurgePending}} hidden{{end}}>delete files pending</span>
   </div>
   <p class="recon-lede">
-    <b>{{num (index .StatusCounts "queued")}}</b> queued ·
-    <b>{{num (index .StatusCounts "running")}}</b> running ·
-    <b>{{num (index .StatusCounts "done")}}</b> done ·
-    <b>{{num (index .StatusCounts "failed")}}</b> failed ·
-    <b>{{num (index .StatusCounts "canceled")}}</b> canceled.
+    <b data-recon-total="queued">{{num (index .StatusCounts "queued")}}</b> queued ·
+    <b data-recon-total="running">{{num (index .StatusCounts "running")}}</b> running ·
+    <b data-recon-total="done">{{num (index .StatusCounts "done")}}</b> done ·
+    <b data-recon-total="failed">{{num (index .StatusCounts "failed")}}</b> failed ·
+    <b data-recon-total="canceled">{{num (index .StatusCounts "canceled")}}</b> canceled.
     The worker takes one job at a time, program by program.
   </p>
   <div class="recon-actions">
     {{if not readOnly}}
     <form method="post" action="/recon/stop" data-confirm="Stop the queue? Every queued and running job is canceled, and the worker pauses after the request it is on. Resume all puts the canceled jobs back in the queue.">
-      <button type="submit" class="button secondary"><svg class="i"><use href="#i-ban"/></svg>Stop all</button>
+      <button type="submit" class="button secondary" data-recon-control-button="stop"{{if and (not (index .StatusCounts "queued")) (not (index .StatusCounts "running"))}} disabled{{end}}><svg class="i"><use href="#i-ban"/></svg>Stop all</button>
     </form>
     <form method="post" action="/recon/resume" data-confirm="Resume the queue? Every canceled job goes back in the queue and the worker carries on with the oldest one.">
-      <button type="submit" class="button secondary"><svg class="i"><use href="#i-refresh"/></svg>Resume all</button>
+      <button type="submit" class="button secondary" data-recon-control-button="resume"{{if and (not .Stopped) (not (index .StatusCounts "canceled"))}} disabled{{end}}><svg class="i"><use href="#i-refresh"/></svg>Resume all</button>
     </form>
     <form method="post" action="/recon/start" data-confirm="Queue a whole-program run for all {{num .Queueable}} programs that have something in scope? The worker runs them one at a time.">
       <input type="hidden" name="next" value="{{.Next}}">
       <input type="hidden" name="pq" value="{{.ProgramQuery}}">
       <input type="hidden" name="all" value="1">
-      <button type="submit" class="button"><svg class="i"><use href="#i-search"/></svg>Run all programs</button>
+      <button type="submit" class="button" data-recon-control-button="run"{{if not .Queueable}} disabled{{end}}><svg class="i"><use href="#i-search"/></svg>Run all programs</button>
     </form>
     <span class="grow"></span>
     <form method="post" action="/recon/purge" data-confirm="Ask the worker to delete every saved screenshot and response? Job rows, results and findings stay in HuntDeck; this only removes the files on the worker's disk.">
-      <button type="submit" class="button danger"><svg class="i"><use href="#i-x"/></svg>Delete saved files</button>
+      <button type="submit" class="button danger" data-recon-control-button="purge"{{if .PurgePending}} disabled{{end}}><svg class="i"><use href="#i-x"/></svg>Delete saved files</button>
     </form>
     <form method="post" action="/recon/reset" data-confirm="Delete every recon job, probed host and subdomain? This includes queued, running, done, failed and canceled jobs. It can't be undone. The worker's files stay on its disk; Delete saved files removes those.">
-      <button type="submit" class="button danger"><svg class="i"><use href="#i-x"/></svg>Delete all jobs</button>
+      <button type="submit" class="button danger" data-recon-control-button="delete"{{if not .TotalJobs}} disabled{{end}}><svg class="i"><use href="#i-x"/></svg>Delete all jobs</button>
     </form>
     {{end}}
   </div>

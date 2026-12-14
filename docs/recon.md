@@ -49,7 +49,11 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   when its current run ends). Queueing a program also resumes a stopped
   queue, so a click means "run this now". The stop and delete requests travel
   through the worker's next heartbeat, so a worker that is offline acts on
-  them as soon as it comes back, and no extra port or service is needed.
+  them as soon as it comes back, and no extra port or service is needed. The
+  panel updates itself while the page is open: its counts follow the queue and
+  an action that wouldn't do anything right now (**Stop all** with nothing
+  queued, **Resume all** with nothing canceled and the queue running) is
+  greyed out, so the buttons always match the state the worker is in.
 - **A clean slate.** **Delete all jobs** on the Recon page (with a
   confirmation) removes every run, probed host and subdomain. The worker's
   files stay on its disk until **Delete saved files** is used.

@@ -15,8 +15,10 @@ version.
   removes every job in every state with its results and findings, and
   **Delete saved files** asks the worker to delete its screenshots and
   stored responses (HuntDeck mounts that directory read-only). The page shows
-  the queue's counts and whether it is stopped or a file deletion is pending;
-  queueing a program also resumes a stopped queue. The worker reports the
+  the queue's counts and whether it is stopped or a file deletion is pending,
+  and updates them itself while the page is open, greying out an action that
+  wouldn't do anything; queueing a program also resumes a stopped queue. The
+  worker reports the
   pause and the deletion through its heartbeat, so no second service or port
   is needed.
 - Recon now enumerates subdomains only for wildcard assets (`*.` entries). A

@@ -253,6 +253,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /stats/{platform}", s.statsPlatform)
 	mux.HandleFunc("GET /targets", s.targets)
 	mux.HandleFunc("GET /recon", s.recon)
+	mux.HandleFunc("GET /recon/control.json", s.reconControlState)
 	mux.HandleFunc("GET /results", s.results)
 	mux.HandleFunc("POST /recon/start", s.reconStart)
 	mux.HandleFunc("POST /recon/stop", s.reconStopAll)

@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -49,6 +50,7 @@ type reconData struct {
 	ProgramPager pager
 	ProgramQuery string
 	Queueable    int    // open programs with a wildcard to enumerate or a host to probe
+	TotalJobs    int    // jobs in every state, for Delete all jobs
 	Next         string // where a queued job returns to: this page as it is
 	Stopped      bool   // the queue is paused and the worker won't take a new job
 	PurgePending bool   // a request to delete the worker's saved output is waiting
@@ -125,8 +127,18 @@ func (s *server) recon(w http.ResponseWriter, r *http.Request) {
 		Pager:  newPager(r, perPage, total),
 		Status: status, Programs: programs, ProgramPager: newPagerParam(r, "pp", programsPerPage, programTotal),
 		ProgramQuery: pq, Queueable: queueable, Next: r.URL.RequestURI(),
-		Stopped: stopped, PurgePending: purge != "",
+		TotalJobs: totalJobs(counts),
+		Stopped:   stopped, PurgePending: purge != "",
 	}})
+}
+
+// totalJobs adds up the per-state counts.
+func totalJobs(counts map[string]int) int {
+	n := 0
+	for _, c := range counts {
+		n += c
+	}
+	return n
 }
 
 var reconStatuses = []string{store.ReconQueued, store.ReconRunning, store.ReconDone, store.ReconFailed, store.ReconCanceled}
@@ -487,6 +499,64 @@ func (s *server) reconCancel(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotFound):
 		s.renderError(w, r, http.StatusNotFound, "No such recon job.")
 	default:
+		s.serverError(w, r, err)
+	}
+}
+
+// reconControlJSON is what the Recon page's queue control panel reads while
+// the page is open: the counts behind its buttons and whether the queue is
+// stopped or a saved-file deletion is waiting, so they follow the worker
+// without a reload.
+type reconControlJSON struct {
+	Queued       int  `json:"queued"`
+	Running      int  `json:"running"`
+	Done         int  `json:"done"`
+	Failed       int  `json:"failed"`
+	Canceled     int  `json:"canceled"`
+	Total        int  `json:"total"`
+	Queueable    int  `json:"queueable"`
+	Stopped      bool `json:"stopped"`
+	PurgePending bool `json:"purge_pending"`
+	Online       bool `json:"online"`
+}
+
+// reconControlState answers the queue control panel's poll with the queue's
+// current counts. It takes the program filter (pq) so Run all programs knows
+// how many programs it would queue.
+func (s *server) reconControlState(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		http.NotFound(w, r)
+		return
+	}
+	ctx := r.Context()
+	counts, err := s.Store.ReconJobStatusCounts(ctx)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	queueable, err := s.Store.ReconQueueableCount(ctx, strings.TrimSpace(r.URL.Query().Get("pq")))
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	stopped, purge, err := s.Store.ReconControl(ctx)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	_, online, _, err := s.reconWorkers(ctx)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(reconControlJSON{
+		Queued: counts[store.ReconQueued], Running: counts[store.ReconRunning],
+		Done: counts[store.ReconDone], Failed: counts[store.ReconFailed],
+		Canceled: counts[store.ReconCanceled], Total: totalJobs(counts),
+		Queueable: queueable, Stopped: stopped, PurgePending: purge != "", Online: online,
+	}); err != nil {
 		s.serverError(w, r, err)
 	}
 }
