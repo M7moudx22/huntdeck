@@ -109,10 +109,7 @@
     if (!Object.keys(buttons).length) return; // a read-only copy has no controls
     const stateChip = panel.querySelector("[data-recon-control-state]");
     const purgeChip = panel.querySelector("[data-recon-control-purge]");
-    const totals = {};
-    for (const el of panel.querySelectorAll("[data-recon-total]")) {
-      totals[el.dataset.reconTotal] = el;
-    }
+    const updated = panel.querySelector("[data-recon-control-updated]");
     const nf = new Intl.NumberFormat();
     let pq = "";
     if (runForm) {
@@ -120,9 +117,26 @@
       if (input) pq = input.value;
     }
     let timer = 0;
+    let ticker = 0;
+    let updatedAt = 0;
+    let failed = false;
+
+    // The counts can sit still for minutes while a batch runs, so show that
+    // the panel is live: the dot pulses and the label says when it last read
+    // the queue.
+    function tick() {
+      if (!updated) return;
+      if (failed) updated.textContent = "reconnecting…";
+      else if (!updatedAt) updated.textContent = "live";
+      else {
+        const s = Math.round((Date.now() - updatedAt) / 1000);
+        updated.textContent = s < 2 ? "updated just now" : "updated " + s + "s ago";
+      }
+    }
 
     function apply(q) {
-      for (const [k, el] of Object.entries(totals)) {
+      for (const el of document.querySelectorAll("[data-recon-total]")) {
+        const k = el.dataset.reconTotal;
         if (q[k] !== undefined) el.textContent = nf.format(q[k]);
       }
       if (stateChip) {
@@ -149,23 +163,37 @@
           credentials: "same-origin",
           cache: "no-store",
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          failed = true;
+          tick();
+          return;
+        }
         q = await res.json();
       } catch {
+        failed = true;
+        tick();
         return;
       }
-      if (q) apply(q);
+      if (!q) return;
+      failed = false;
+      updatedAt = Date.now();
+      apply(q);
+      tick();
     }
 
     function start() {
       if (timer) return;
+      tick();
       poll();
       timer = setInterval(poll, 4000);
+      ticker = setInterval(tick, 1000);
     }
 
     function halt() {
       if (timer) clearInterval(timer);
+      if (ticker) clearInterval(ticker);
       timer = 0;
+      ticker = 0;
     }
 
     document.addEventListener("visibilitychange", () => {

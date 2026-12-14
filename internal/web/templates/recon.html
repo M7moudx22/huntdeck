@@ -40,14 +40,15 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
     <span class="chip {{if .Stopped}}recon-canceled{{else}}recon-on{{end}}" data-recon-control-state>{{if .Stopped}}stopped{{else}}queue active{{end}}</span>
     <span class="chip recon-queued" data-recon-control-purge title="The worker deletes its saved screenshots and responses when it next checks in"{{if not .PurgePending}} hidden{{end}}>delete files pending</span>
   </div>
-  <p class="recon-lede">
-    <b data-recon-total="queued">{{num (index .StatusCounts "queued")}}</b> queued ·
-    <b data-recon-total="running">{{num (index .StatusCounts "running")}}</b> running ·
-    <b data-recon-total="done">{{num (index .StatusCounts "done")}}</b> done ·
-    <b data-recon-total="failed">{{num (index .StatusCounts "failed")}}</b> failed ·
-    <b data-recon-total="canceled">{{num (index .StatusCounts "canceled")}}</b> canceled.
-    The worker takes one job at a time, program by program.
-  </p>
+  <div class="recon-totals">
+    <a class="fchip" href="/recon?status=queued{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the queued jobs"><b data-recon-total="queued">{{num (index .StatusCounts "queued")}}</b> queued</a>
+    <a class="fchip" href="/recon?status=running{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the running jobs"><b data-recon-total="running">{{num (index .StatusCounts "running")}}</b> running</a>
+    <a class="fchip" href="/recon?status=done{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the finished jobs"><b data-recon-total="done">{{num (index .StatusCounts "done")}}</b> done</a>
+    <a class="fchip" href="/recon?status=failed{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the failed jobs"><b data-recon-total="failed">{{num (index .StatusCounts "failed")}}</b> failed</a>
+    <a class="fchip" href="/recon?status=canceled{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the canceled jobs"><b data-recon-total="canceled">{{num (index .StatusCounts "canceled")}}</b> canceled</a>
+    <span class="recon-live" title="This panel follows the queue while the page is open"><span data-recon-control-updated>live</span></span>
+  </div>
+  <p class="recon-lede">Click a count to filter the jobs below. The worker takes one job at a time, program by program.</p>
   <div class="recon-actions">
     {{if not readOnly}}
     <form method="post" action="/recon/stop" data-confirm="Stop the queue? Every queued and running job is canceled, and the worker pauses after the request it is on. Resume all puts the canceled jobs back in the queue.">
@@ -76,7 +77,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
 
 <section class="panel"{{if .Jobs}} data-recon-live{{end}}>
   <div class="panel-head"><h2>Jobs</h2>
-    <span class="recon-filters">{{range $k := (list "queued" "running" "done" "failed" "canceled")}}<a class="fchip{{if eq $.Data.Status $k}} on{{end}}" href="/recon{{if $.Data.Status}}{{if ne $.Data.Status $k}}?status={{$k}}{{end}}{{else}}?status={{$k}}{{end}}">{{$k}} <span class="muted">{{num (index $.Data.StatusCounts $k)}}</span></a>{{end}}{{if .Status}} <a class="link small" href="/recon">all</a>{{end}}</span>
+    <span class="recon-filters">{{range $k := (list "queued" "running" "done" "failed" "canceled")}}<a class="fchip{{if eq $.Data.Status $k}} on{{end}}" href="/recon{{if $.Data.Status}}{{if ne $.Data.Status $k}}?status={{$k}}{{end}}{{else}}?status={{$k}}{{end}}">{{$k}} <span class="muted" data-recon-total="{{$k}}">{{num (index $.Data.StatusCounts $k)}}</span></a>{{end}}{{if .Status}} <a class="link small" href="/recon">all</a>{{end}}</span>
   </div>
   {{if .Jobs}}
   <div class="table-wrap" data-recon-collapse>

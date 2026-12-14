@@ -53,7 +53,10 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   panel updates itself while the page is open: its counts follow the queue and
   an action that wouldn't do anything right now (**Stop all** with nothing
   queued, **Resume all** with nothing canceled and the queue running) is
-  greyed out, so the buttons always match the state the worker is in.
+  greyed out, so the buttons always match the state the worker is in. Each
+  count is also a button that filters the jobs below, and a ticker says when
+  the panel last read the queue, so it is clear the counts are live even while
+  a long batch leaves them unchanged for a few minutes.
 - **A clean slate.** **Delete all jobs** on the Recon page (with a
   confirmation) removes every run, probed host and subdomain. The worker's
   files stay on its disk until **Delete saved files** is used.

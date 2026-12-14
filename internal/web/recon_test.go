@@ -850,7 +850,7 @@ func TestReconAgainAndStatusCounts(t *testing.T) {
 		t.Fatalf("queue = %d", res.StatusCode)
 	}
 	_, body := e.do(c, http.MethodGet, "/recon", nil, nil)
-	if !strings.Contains(body, `queued <span class="muted">1</span>`) {
+	if !strings.Contains(body, `queued <span class="muted" data-recon-total="queued">1</span>`) {
 		t.Errorf("the queued count is missing: %s", body)
 	}
 
@@ -870,7 +870,7 @@ func TestReconAgainAndStatusCounts(t *testing.T) {
 		t.Fatalf("complete = %d: %s", res.StatusCode, body)
 	}
 	_, body = e.do(c, http.MethodGet, "/recon", nil, nil)
-	if !strings.Contains(body, `done <span class="muted">1</span>`) || !strings.Contains(body, `/recon/`+itoa(id)+`/again`) {
+	if !strings.Contains(body, `done <span class="muted" data-recon-total="done">1</span>`) || !strings.Contains(body, `/recon/`+itoa(id)+`/again`) {
 		t.Errorf("the done job lacks its count or its run-again button: %s", body)
 	}
 
