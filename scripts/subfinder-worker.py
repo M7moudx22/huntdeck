@@ -50,6 +50,10 @@ Settings (environment variables):
                               covers (default 20; 1 or 0 turns batching off)
     HUNTDECK_RECON_BATCH_DOMAINS  the batch's domain budget: stop claiming
                               once it is reached (default 100; 0 = no cap)
+    HUNTDECK_RECON_BATCH_CIDR_HOSTS  the batch's IP-range budget: stop
+                              claiming once the ranges reach it (default 65536)
+    HUNTDECK_RECON_CIDR_HOSTS how many addresses one job expands from its IP
+                              ranges before it stops (default 65536)
 
 Nothing here carries a token: HuntDeck has no login, so keep it on localhost
 or a private network. The worker writes every run under
@@ -62,6 +66,7 @@ httpx writes its screenshots under
 <HUNTDECK_SUBDOMAIN_DIR>/<platform>/<program>/output/screenshot/.
 """
 
+import ipaddress
 import json
 import os
 import re
@@ -132,7 +137,19 @@ KEEP_RUNS = int(os.environ.get("HUNTDECK_KEEP_RUNS", "2"))
 # of an hour is about a minute per domain).
 BATCH_JOBS = int(os.environ.get("HUNTDECK_RECON_BATCH_JOBS", "20"))
 BATCH_DOMAINS = int(os.environ.get("HUNTDECK_RECON_BATCH_DOMAINS", "100"))
-VERSION = "8"
+# IP ranges count against a batch too: 20 jobs of a /16 each would put over a
+# million addresses in one httpx run, past its timeout and the machine's
+# memory. A batch stops claiming once its ranges reach this many addresses.
+BATCH_CIDR_HOSTS = max(0, int(os.environ.get("HUNTDECK_RECON_BATCH_CIDR_HOSTS", "65536")))
+# A program can list IP ranges to probe. Each is expanded into addresses
+# before httpx; this bounds the addresses one job expands, so a /8 (or an
+# enormous IPv6 range) can't turn a job into millions of probes.
+CIDR_HOSTS = max(0, int(os.environ.get("HUNTDECK_RECON_CIDR_HOSTS", "65536")))
+# An IPv6 range with more addresses than this isn't expanded: the first
+# addresses of a large range say nothing (they're mostly the network's own
+# reserved space), so probing them would be noise, not coverage.
+IPV6_MAX_ADDRESSES = 4096
+VERSION = "9"
 MAX_RESULTS = 200000
 MAX_PROBE_LINES = 20000
 HEARTBEAT_EVERY = 10  # seconds while a run is going; also how soon a stop reaches it
@@ -264,7 +281,8 @@ def probe_parts(value):
 def owns_probe(url, job, found):
     """Whether an httpx line belongs to a job: its host is one of the job's
     direct probe entries (same path when the entry names one), one of its
-    found subdomains, or under one of its wildcard targets."""
+    found subdomains, under one of its wildcard targets, or inside one of
+    the IP ranges it lists."""
     host, path = probe_parts(url)
     if not host:
         return False
@@ -272,7 +290,105 @@ def owns_probe(url, job, found):
         ehost, epath = probe_parts(entry)
         if host == ehost and (not epath or epath == path):
             return True
-    return host in found or owns_target(host, job.get("targets") or [])
+    if host in found or owns_target(host, job.get("targets") or []):
+        return True
+    return in_cidrs(host, job.get("cidrs") or [])
+
+
+def in_cidrs(host, ranges):
+    """Whether a probed host is an address inside one of a job's IP ranges."""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    for raw in ranges:
+        try:
+            if addr in ipaddress.ip_network(str(raw).strip(), strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def cidr_hosts(job):
+    """The addresses a job's IP ranges name, in order, up to CIDR_HOSTS for
+    the job. IPv4 ranges are expanded in full while the budget lasts; an
+    IPv6 range larger than IPV6_MAX_ADDRESSES is logged and skipped."""
+    out = []
+    for raw in job.get("cidrs") or []:
+        if len(out) >= CIDR_HOSTS:
+            log(f"job #{job['id']}: not expanding more IP ranges: "
+                f"{CIDR_HOSTS} addresses is this job's limit "
+                f"(HUNTDECK_RECON_CIDR_HOSTS)")
+            break
+        try:
+            net = ipaddress.ip_network(str(raw).strip(), strict=False)
+        except ValueError:
+            log(f"job #{job['id']}: skipping IP range {raw!r}: not a range")
+            continue
+        if net.version == 6 and net.num_addresses > IPV6_MAX_ADDRESSES:
+            log(f"job #{job['id']}: skipping IPv6 range {raw} "
+                f"({net.num_addresses} addresses; more than {IPV6_MAX_ADDRESSES})")
+            continue
+        addrs = net.hosts() if net.num_addresses > 2 else net
+        for addr in addrs:
+            if len(out) >= CIDR_HOSTS:
+                log(f"job #{job['id']}: stopping {raw} at {CIDR_HOSTS} "
+                    f"addresses for this job (HUNTDECK_RECON_CIDR_HOSTS)")
+                break
+            out.append(str(addr))
+    return out
+
+
+def host_matches(host, pattern):
+    """Whether a found host matches a scope host pattern: "*" stands for any
+    characters, so "*.example.com" matches every subdomain and
+    "us*.admin.example.com" only the labels that start with "us". A pattern
+    with no "*" must match exactly."""
+    pattern = (pattern or "").strip().lower().rstrip(".")
+    if not pattern:
+        return False
+    if "*" not in pattern:
+        return host == pattern
+    return re.match("^" + re.escape(pattern).replace(r"\*", ".*") + "$", host) is not None
+
+
+def cidr_count(job):
+    """How many addresses cidr_hosts would return for a job, without
+    building them: the batch's claim uses it as a budget."""
+    n = 0
+    for raw in job.get("cidrs") or []:
+        try:
+            net = ipaddress.ip_network(str(raw).strip(), strict=False)
+        except ValueError:
+            continue
+        if net.version == 6 and net.num_addresses > IPV6_MAX_ADDRESSES:
+            continue
+        usable = net.num_addresses - 2 if net.num_addresses > 2 else net.num_addresses
+        n = min(CIDR_HOSTS, n + usable)
+    return n
+
+
+def pattern_urls(job, found):
+    """URLs a job's wildcard-host scope URLs name, on the hosts it found that
+    match each pattern's host: "https://*.example.com/app/*" probes
+    "https://<found host>/app/". An entry without a scheme is tried over both
+    https and http."""
+    urls = []
+    for p in job.get("patterns") or []:
+        host_pattern = (p.get("host") or "").strip().lower()
+        path = p.get("path") or ""
+        scheme = (p.get("scheme") or "").strip().lower()
+        if not host_pattern:
+            continue
+        for host in found:
+            if host_matches(host, host_pattern):
+                if scheme:
+                    urls.append(f"{scheme}://{host}{path}")
+                else:
+                    urls.append(f"https://{host}{path}")
+                    urls.append(f"http://{host}{path}")
+    return urls
 
 
 def write_lines(path, lines):
@@ -1075,10 +1191,11 @@ def save_latest(job, out_path, results, probe_path):
 
 def run_one(job):
     """Run one job the old way: its own subfinder (wildcards only) and its
-    own httpx (found subdomains plus the direct probes the server listed)."""
+    own httpx (found subdomains plus the direct probes, expanded IP ranges
+    and wildcard-host URL patterns the server listed)."""
     targets = job.get("targets") or []
     probes = job.get("probes") or []
-    if not targets and not probes:
+    if not targets and not probes and not (job.get("cidrs") or job.get("patterns")):
         api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
             {"worker": NAME, "error": "the job has no targets"})
         return
@@ -1100,7 +1217,7 @@ def run_one(job):
     write_lines(out_path, results)
 
     probe_path, probe_err = "", ""
-    hosts = dedupe_hosts(results + probes)
+    hosts = dedupe_hosts(results + probes + cidr_hosts(job) + pattern_urls(job, results))
     if hosts:
         heartbeat(job["id"], force=True)
         probe_path, probe_err = run_httpx(job, out_path, hosts, stopping)
@@ -1140,11 +1257,12 @@ def run_one(job):
 
 def claim_jobs():
     """Claim the jobs of one batch: up to HUNTDECK_RECON_BATCH_JOBS jobs or
-    HUNTDECK_RECON_BATCH_DOMAINS domains, whichever comes first. A job is
-    never split, so the last one may put the batch a little over budget.
-    Returns (jobs, claim_ok); a failed claim after some jobs were taken
-    still runs them, so they aren't left running on a dead claim."""
-    jobs, domains = [], 0
+    HUNTDECK_RECON_BATCH_DOMAINS domains or HUNTDECK_RECON_BATCH_CIDR_HOSTS
+    range addresses, whichever comes first. A job is never split, so the
+    last one may put the batch a little over budget. Returns (jobs, claim_ok);
+    a failed claim after some jobs were taken still runs them, so they
+    aren't left running on a dead claim."""
+    jobs, domains, addresses = [], 0, 0
     limit = BATCH_JOBS if BATCH_JOBS > 0 else 1
     while not stopping() and len(jobs) < limit:
         status, resp = api("POST", "/api/v1/recon/jobs/claim", {"worker": NAME})
@@ -1158,13 +1276,15 @@ def claim_jobs():
             return jobs, True
         targets = job.get("targets") or []
         probes = job.get("probes") or []
-        if not targets and not probes:
+        if not targets and not probes and not (job.get("cidrs") or job.get("patterns")):
             api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
                 {"worker": NAME, "error": "the job has no targets"})
             continue
         jobs.append(job)
         domains += len(targets)
-        if BATCH_DOMAINS > 0 and domains >= BATCH_DOMAINS:
+        addresses += cidr_count(job)
+        if (BATCH_DOMAINS > 0 and domains >= BATCH_DOMAINS) or \
+                (BATCH_CIDR_HOSTS > 0 and addresses >= BATCH_CIDR_HOSTS):
             break
     return jobs, True
 
@@ -1226,7 +1346,8 @@ def run_batch(jobs):
                     probes.append(p)
         combined = batch_dir / "subs.txt"
         log(f"batch #{first['id']}..#{jobs[-1]['id']}: {len(jobs)} job(s), "
-            f"{len(targets)} wildcard(s), {len(probes)} direct probe(s)")
+            f"{len(targets)} wildcard(s), {len(probes)} direct probe(s), "
+            f"{sum(cidr_count(j) for j in jobs)} range address(es)")
         results = []
         if targets:
             code, err = run_subfinder(first, combined, targets, stopping)
@@ -1247,8 +1368,13 @@ def run_batch(jobs):
                 if owns_target(host, job.get("targets") or []):
                     by_job[job["id"]].append(host)
 
-        # One httpx -l for every host the batch found and every direct probe.
-        hosts = dedupe_hosts(results + probes)
+        # One httpx -l for every host the batch found and every direct probe,
+        # expanded IP range and wildcard-host URL pattern.
+        hosts = list(results) + list(probes)
+        for job in jobs:
+            hosts += cidr_hosts(job)
+            hosts += pattern_urls(job, by_job[job["id"]])
+        hosts = dedupe_hosts(hosts)
         batch_probe_path, probe_err, probe_lines = "", "", {}
         if hosts:
             heartbeat(first["id"], force=True)

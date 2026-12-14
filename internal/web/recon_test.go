@@ -238,11 +238,17 @@ func TestReconTargetOnly(t *testing.T) {
 	if got := res.Header.Get("Location"); got != "/recon?err=recon-none" {
 		t.Fatalf("out-of-scope target = %q", got)
 	}
-	// A CIDR contributes no host, so there is nothing to enumerate.
+	// A CIDR range names no single host but its job still expands it, so a
+	// range the program lists is queueable and one it doesn't is refused.
 	res, _ = e.do(c, http.MethodPost, "/recon/start", url.Values{
 		"program": {"fake/evil"}, "target": {"192.0.2.0/24"}, "kind": {"cidr"}}, nil)
-	if got := res.Header.Get("Location"); got != "/recon?err=recon-none" {
+	if got := res.Header.Get("Location"); got != "/recon?msg=recon-queued" {
 		t.Fatalf("cidr target = %q", got)
+	}
+	res, _ = e.do(c, http.MethodPost, "/recon/start", url.Values{
+		"program": {"fake/acme"}, "target": {"198.51.100.0/24"}, "kind": {"cidr"}}, nil)
+	if got := res.Header.Get("Location"); got != "/recon?err=recon-none" {
+		t.Fatalf("out-of-scope cidr target = %q", got)
 	}
 
 	// A URL is probed as written, never enumerated and never widened to its
@@ -255,7 +261,7 @@ func TestReconTargetOnly(t *testing.T) {
 
 	_, body := doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs?status=queued", nil)
 	var queued apiReconJobListJSON
-	if err := json.Unmarshal([]byte(body), &queued); err != nil || queued.Total != 2 {
+	if err := json.Unmarshal([]byte(body), &queued); err != nil || queued.Total != 3 {
 		t.Fatalf("queued jobs = %s", body)
 	}
 	byTarget := map[string]apiReconJob{}
@@ -751,8 +757,8 @@ func TestReconWildcardFiledAsURL(t *testing.T) {
 
 // A whole-program run is built from the program's scope, whatever types the
 // platform filed its entries under: every in-scope wildcard is enumerated,
-// every in-scope URL, domain and IP is probed, and out-of-scope entries and
-// CIDR ranges name nothing to run.
+// every in-scope URL, domain and IP is probed, every IP range is expanded by
+// the worker, and out-of-scope entries name nothing to run.
 func TestReconProgramFollowsScope(t *testing.T) {
 	t.Parallel()
 	entry := func(inScope bool, assetType, id string) store.EntryView {
@@ -764,16 +770,69 @@ func TestReconProgramFollowsScope(t *testing.T) {
 		entry(true, scope.AssetWildcard, "*.mouv.acme.example"), // covered by *.acme.example
 		entry(true, scope.AssetURL, "*.globex.example"),         // a wildcard filed as a URL
 		entry(true, scope.AssetURL, "https://initech.example/app"),
-		entry(true, scope.AssetDomain, "umbrella.example"),
+		entry(true, scope.AssetURL, "https://umbrella.example/api/*"), // probed at its prefix
+		entry(true, scope.AssetURL, "https://*.hooli-cdn.example/static/*"),
+		entry(true, scope.AssetDomain, "initech.example"),
 		entry(true, scope.AssetIP, "203.0.113.9"),
-		entry(true, scope.AssetCIDR, "192.0.2.0/24"),         // no single host to probe
-		entry(false, scope.AssetWildcard, "*.hooli.example"), // out of scope
+		entry(true, scope.AssetCIDR, "192.0.2.0/24"),
+		entry(false, scope.AssetWildcard, "*.out.example"), // out of scope
 		entry(false, scope.AssetURL, "https://admin.acme.example/login"),
+		entry(false, scope.AssetCIDR, "198.51.100.0/24"),
 	}}
-	if domains, probes := programReconDomains(p), programReconProbes(p); !slices.Equal(domains,
-		[]string{"acme.example", "globex.example"}) ||
-		!slices.Equal(probes, []string{"203.0.113.9", "https://initech.example/app", "umbrella.example"}) {
-		t.Errorf("program run = %v, %v; want the in-scope wildcards enumerated and the rest probed", domains, probes)
+	plan := programReconPlan(p)
+	if !slices.Equal(plan.Domains, []string{"acme.example", "globex.example", "hooli-cdn.example"}) {
+		t.Errorf("domains = %v; want the in-scope wildcards enumerated", plan.Domains)
+	}
+	if !slices.Equal(plan.Probes, []string{"203.0.113.9", "https://initech.example/app",
+		"https://umbrella.example/api/", "initech.example"}) {
+		t.Errorf("probes = %v; want every in-scope host and URL", plan.Probes)
+	}
+	if !slices.Equal(plan.CIDRs, []string{"192.0.2.0/24"}) {
+		t.Errorf("CIDRs = %v; want only the in-scope range", plan.CIDRs)
+	}
+	if len(plan.Patterns) != 1 || plan.Patterns[0].Host != "*.hooli-cdn.example" ||
+		plan.Patterns[0].Base != "hooli-cdn.example" || plan.Patterns[0].Path != "/static/" {
+		t.Errorf("patterns = %+v; want the in-scope wildcard-host URL", plan.Patterns)
+	}
+}
+
+// A queued program job carries everything it will run: the ranges the worker
+// expands and the wildcard-host URL patterns it applies are in the claim the
+// worker receives, not just the wildcard domains and direct probes.
+func TestReconJobCarriesRangesAndPatterns(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	e.fake.SetScope("acme",
+		platform.ScopeEntry{PlatformID: "1", InScope: true, AssetType: scope.AssetWildcard, Identifier: "*.acme.example"},
+		platform.ScopeEntry{PlatformID: "2", InScope: true, AssetType: scope.AssetCIDR, Identifier: "192.0.2.0/24"},
+		platform.ScopeEntry{PlatformID: "3", InScope: true, AssetType: scope.AssetURL, Identifier: "https://*.acme-cdn.example/static/*"})
+	if _, err := e.syncer.Poll(context.Background(), e.fake, syncer.Options{Mode: syncer.ModeFull, Trigger: "manual"}); err != nil {
+		t.Fatal(err)
+	}
+	c := e.client()
+	if res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"programs": {"fake/acme"}, "next": {"/recon"}}, nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("queue = %d", res.StatusCode)
+	}
+	_, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	var claim apiReconClaimJSON
+	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+		t.Fatalf("claim = %s", body)
+	}
+	job := claim.Job
+	if !slices.Equal(job.Targets, []string{"acme-cdn.example", "acme.example"}) {
+		t.Errorf("targets = %v; want both wildcard bases enumerated", job.Targets)
+	}
+	if !slices.Equal(job.CIDRs, []string{"192.0.2.0/24"}) {
+		t.Errorf("cidrs = %v; want the in-scope range for the worker", job.CIDRs)
+	}
+	if len(job.Patterns) != 1 || job.Patterns[0].Host != "*.acme-cdn.example" ||
+		job.Patterns[0].Base != "acme-cdn.example" || job.Patterns[0].Path != "/static/" {
+		t.Errorf("patterns = %+v; want the wildcard-host URL", job.Patterns)
+	}
+	if _, page := e.do(c, http.MethodGet, "/recon/"+itoa(job.ID), nil, nil); !strings.Contains(page, "IP ranges") ||
+		!strings.Contains(page, "192.0.2.0/24") || !strings.Contains(page, "Wildcard URLs") ||
+		!strings.Contains(page, "https://*.acme-cdn.example/static/") {
+		t.Errorf("job page doesn't show the range and URL pattern")
 	}
 }
 

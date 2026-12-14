@@ -86,7 +86,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
     <thead><tr><th>Program</th><th>Target</th><th>Status</th><th class="num">Results</th><th class="num rj-probe">Probed</th><th>Requested</th><th>Output</th><th><span class="sr-only">Open</span></th></tr></thead>
     <tbody>{{range .Jobs}}<tr data-recon-job="{{.ID}}">
       <td>{{template "pname" (plink .Program)}}</td>
-      <td class="mono">{{if eq .Kind "program"}}<span title="Wildcard domains for subfinder: {{if .Targets}}{{join .Targets ", "}}{{else}}none{{end}}{{if .Probes}} · probed directly: {{join .Probes ", "}}{{end}}">whole program</span>{{else}}{{.Target}}{{end}}</td>
+      <td class="mono">{{if eq .Kind "program"}}<span title="Wildcard domains for subfinder: {{if .Targets}}{{join .Targets ", "}}{{else}}none{{end}}{{if .Probes}} · probed directly: {{join .Probes ", "}}{{end}}{{if .CIDRs}} · IP ranges: {{join .CIDRs ", "}}{{end}}{{if .Patterns}} · {{len .Patterns}} wildcard-host {{plural (len .Patterns) "URL" "URLs"}}{{end}}">whole program</span>{{else}}{{.Target}}{{end}}</td>
       <td><span class="chip recon-{{.Status}}" data-recon-status>{{.Status}}</span></td>
       <td class="num" data-recon-count>{{num .ResultCount}}</td>
       <td class="num rj-probe" data-recon-probe>{{if .ProbeCount}}{{num .ProbeCount}}{{else}}<span class="zero">—</span>{{end}}</td>

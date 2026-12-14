@@ -20,6 +20,15 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   domain or an IP is never widened to its parent: it is probed with httpx as
   written. A wildcard is handed to subfinder without its `*.`, which
   subfinder refuses.
+- **Wildcards inside URLs.** A scope URL whose host is a wildcard
+  (`https://*.example.com/app/*`) enumerates that host's base domain and
+  probes its path on every host found under it; a wildcard after the host
+  (`https://example.com/api/*`) is probed at the concrete prefix before it.
+  Nothing is dropped for containing a `*`.
+- **IP ranges.** A CIDR entry is expanded into its addresses on the worker's
+  machine and every one of them is probed, within
+  `HUNTDECK_RECON_CIDR_HOSTS` (65,536 by default) for a job: more than one
+  program lists a `/16`, and probing it is what makes the range useful.
 - **Per target.** A search button beside each in-scope wildcard, domain or
   URL on the Targets page (and on a program's Scope tab) queues just that
   target: a wildcard is enumerated, everything else is probed.
@@ -36,8 +45,8 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   listed, including the ones with nothing to run: they show a **no targets**
   chip instead of a checkbox.
 - **Only what's in scope.** Every target is checked against the program's
-  in-scope assets before a job is made. An out-of-scope host, a CIDR range or
-  a host that names nothing the program lists is refused.
+  in-scope assets before a job is made. An out-of-scope host, or a host that
+  names nothing the program lists, is refused.
 - **Queue control.** The Recon page's **Queue control** panel shows how many
   jobs are queued, running, done, failed and canceled, and offers:
   **Stop all** (cancels every queued and running job and asks the worker to
@@ -113,6 +122,8 @@ HuntDeck: the Recon page shows it online, and queued jobs go to it.
 | `HUNTDECK_KEEP_RUNS` | `2` | How many of a program's latest runs to keep, in HuntDeck and on disk (`0` keeps every run) |
 | `HUNTDECK_RECON_BATCH_JOBS` | `20` | How many queued jobs one subfinder and httpx run covers (`0` or `1` turns batching off) |
 | `HUNTDECK_RECON_BATCH_DOMAINS` | `100` | A batch's domain budget: stop claiming when the combined targets reach it (`0` = no cap) |
+| `HUNTDECK_RECON_CIDR_HOSTS` | `65536` | Addresses one job expands from its IP ranges; a larger range is cut off and the job's log says so |
+| `HUNTDECK_RECON_BATCH_CIDR_HOSTS` | `65536` | A batch's IP-range budget: stop claiming when the combined ranges reach it (`0` = no cap) |
 
 `-all` asks every source and can take a while; drop it to use only subfinder's
 faster default sources. `-t 50` runs up to 50 domains (and active DNS lookups)
@@ -178,9 +189,13 @@ httpx -td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location \
   -l <run>_subs.txt -o <run>_subs_httpx.txt -oa
 ```
 
-The combined host list (found subdomains and direct probe targets) goes in
-with `-l`. In a batch, every host the whole batch found or lists goes into
-one `-l` list, and the answers are split back to each program. The
+The combined host list (found subdomains, direct probe targets, the addresses
+of every IP range and the URLs of wildcard-host patterns) goes in with `-l`.
+In a batch, every host the whole batch found or lists goes into one `-l` list,
+and the answers are split back to each program. An IPv6 range larger than 4,096
+addresses isn't expanded (its first addresses are mostly reserved space, so
+probing them would be noise), and the job's log says which ranges were left
+out. The
 defaults are `HUNTDECK_HTTPX_ARGS`; replace them with your own flags if you
 want different fields. `-oa` also writes JSON, CSV
 and Markdown copies beside the text file; the dashboard reads the JSON for the
@@ -311,7 +326,8 @@ for several it writes a target list and runs `subfinder -dL <list> … -o
 When several jobs are queued, the worker claims a batch of them (20 jobs or
 100 wildcard domains by default, whichever comes first), puts **all** their
 wildcards in one `-dL` list, runs subfinder once, then probes every host the
-batch found plus every direct probe target in one `httpx … -l` run. It splits
+batch found plus every direct probe target, expanded IP range and wildcard-host
+URL pattern in one `httpx … -l` run. It splits
 the hosts back to each job (program) whose wildcard target is the host or one
 of its parents, or whose listed URL or host matches, and uploads each job's
 own files, screenshots and probe rows (it captures that job's screenshots

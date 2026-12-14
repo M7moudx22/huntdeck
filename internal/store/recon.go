@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mdpsec/huntdeck/internal/recon"
 	"github.com/mdpsec/huntdeck/internal/scope"
 )
 
@@ -41,11 +42,13 @@ type ReconJob struct {
 	ID          int64
 	ProgramID   int64
 	Program     ProgramRef
-	Kind        string   // ReconProgramJob or ReconTargetJob
-	Target      string   // the target for a target job, normalised
-	TargetKind  string   // domain, url, root or wildcard, as chosen
-	Targets     []string // the wildcard domains handed to subfinder
-	Probes      []string // the hosts and URLs handed to httpx directly
+	Kind        string               // ReconProgramJob or ReconTargetJob
+	Target      string               // the target for a target job, normalised
+	TargetKind  string               // domain, url, root or wildcard, as chosen
+	Targets     []string             // the wildcard domains handed to subfinder
+	Probes      []string             // the hosts and URLs handed to httpx directly
+	CIDRs       []string             // the IP ranges the worker expands and probes
+	Patterns    []recon.ProbePattern // URL paths the worker applies to enumerated hosts
 	Status      string
 	ResultCount int
 	OutputPath  string
@@ -168,10 +171,16 @@ type ReconResultsFilter struct {
 	Offset   int
 }
 
+// hasWork says whether a job has anything to enumerate, probe or expand.
+func (j ReconJob) hasWork() bool {
+	return len(j.Targets) > 0 || len(j.Probes) > 0 || len(j.CIDRs) > 0 || len(j.Patterns) > 0
+}
+
 // CreateReconJob queues a run and returns its ID. It needs something to do:
-// wildcard domains to enumerate, hosts or URLs to probe, or both.
+// wildcard domains to enumerate, hosts or URLs to probe, IP ranges to expand
+// or URL patterns to apply to enumerated hosts.
 func (s *Store) CreateReconJob(ctx context.Context, j ReconJob) (int64, error) {
-	if len(j.Targets) == 0 && len(j.Probes) == 0 {
+	if !j.hasWork() {
 		return 0, errors.New("recon job has no targets")
 	}
 	targets, err := json.Marshal(j.Targets)
@@ -182,11 +191,21 @@ func (s *Store) CreateReconJob(ctx context.Context, j ReconJob) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("encode recon probes: %w", err)
 	}
+	cidrs, err := json.Marshal(j.CIDRs)
+	if err != nil {
+		return 0, fmt.Errorf("encode recon CIDRs: %w", err)
+	}
+	patterns, err := json.Marshal(j.Patterns)
+	if err != nil {
+		return 0, fmt.Errorf("encode recon URL patterns: %w", err)
+	}
 	var id int64
 	err = s.db.W.QueryRowContext(ctx, `
-		INSERT INTO recon_jobs (program_id, kind, target, target_kind, targets, probe_targets, requested_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-		j.ProgramID, j.Kind, j.Target, j.TargetKind, string(targets), string(probes), ts(s.Now())).Scan(&id)
+		INSERT INTO recon_jobs (program_id, kind, target, target_kind, targets, probe_targets, cidr_targets, url_patterns,
+			requested_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		j.ProgramID, j.Kind, j.Target, j.TargetKind, string(targets), string(probes), string(cidrs), string(patterns),
+		ts(s.Now())).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("create recon job: %w", err)
 	}
@@ -202,14 +221,15 @@ func (s *Store) CreateReconJobs(ctx context.Context, jobs []ReconJob) error {
 	}
 	return s.Write(ctx, func(t *Tx) error {
 		stmt, err := t.tx.PrepareContext(ctx, `
-			INSERT INTO recon_jobs (program_id, kind, target, target_kind, targets, probe_targets, requested_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`)
+			INSERT INTO recon_jobs (program_id, kind, target, target_kind, targets, probe_targets, cidr_targets, url_patterns,
+				requested_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return fmt.Errorf("prepare recon job: %w", err)
 		}
 		defer func() { _ = stmt.Close() }()
 		for _, j := range jobs {
-			if len(j.Targets) == 0 && len(j.Probes) == 0 {
+			if !j.hasWork() {
 				continue
 			}
 			targets, err := json.Marshal(j.Targets)
@@ -220,7 +240,16 @@ func (s *Store) CreateReconJobs(ctx context.Context, jobs []ReconJob) error {
 			if err != nil {
 				return fmt.Errorf("encode recon probes: %w", err)
 			}
-			if _, err := stmt.ExecContext(ctx, j.ProgramID, j.Kind, j.Target, j.TargetKind, string(targets), string(probes), t.now); err != nil {
+			cidrs, err := json.Marshal(j.CIDRs)
+			if err != nil {
+				return fmt.Errorf("encode recon CIDRs: %w", err)
+			}
+			patterns, err := json.Marshal(j.Patterns)
+			if err != nil {
+				return fmt.Errorf("encode recon URL patterns: %w", err)
+			}
+			if _, err := stmt.ExecContext(ctx, j.ProgramID, j.Kind, j.Target, j.TargetKind, string(targets),
+				string(probes), string(cidrs), string(patterns), t.now); err != nil {
 				return fmt.Errorf("create recon job: %w", err)
 			}
 		}
@@ -243,7 +272,8 @@ func (s *Store) ReconJob(ctx context.Context, id int64) (*ReconJob, error) {
 
 const reconJobSelect = `
 	SELECT j.id, j.program_id, p.platform, p.handle, p.name, p.url, p.private, p.state,
-		j.kind, j.target, j.target_kind, j.targets, j.probe_targets, j.status, j.result_count, j.output_path,
+		j.kind, j.target, j.target_kind, j.targets, j.probe_targets, j.cidr_targets, j.url_patterns,
+		j.status, j.result_count, j.output_path,
 		j.probe_path, j.probe_error,
 		(SELECT COUNT(*) FROM recon_probe_lines pl WHERE pl.job_id = j.id),
 		j.error, j.worker, j.requested_at, j.started_at, j.finished_at
@@ -255,12 +285,12 @@ type reconScanner interface {
 
 func scanReconJob(sc reconScanner) (*ReconJob, error) {
 	var j ReconJob
-	var targets, probes, requested string
+	var targets, probes, cidrs, patterns, requested string
 	var started, finished sql.NullString
 	if err := sc.Scan(&j.ID, &j.ProgramID, &j.Program.Platform, &j.Program.Handle, &j.Program.Name,
 		&j.Program.URL, &j.Program.Private, &j.Program.State, &j.Kind, &j.Target, &j.TargetKind, &targets, &probes,
-		&j.Status, &j.ResultCount, &j.OutputPath, &j.ProbePath, &j.ProbeError, &j.ProbeCount, &j.Error, &j.Worker,
-		&requested, &started, &finished); err != nil {
+		&cidrs, &patterns, &j.Status, &j.ResultCount, &j.OutputPath, &j.ProbePath, &j.ProbeError, &j.ProbeCount, &j.Error,
+		&j.Worker, &requested, &started, &finished); err != nil {
 		return nil, err
 	}
 	j.Program.ID = j.ProgramID
@@ -269,6 +299,12 @@ func scanReconJob(sc reconScanner) (*ReconJob, error) {
 	}
 	if err := json.Unmarshal([]byte(probes), &j.Probes); err != nil {
 		return nil, fmt.Errorf("decode recon probes: %w", err)
+	}
+	if err := json.Unmarshal([]byte(cidrs), &j.CIDRs); err != nil {
+		return nil, fmt.Errorf("decode recon CIDRs: %w", err)
+	}
+	if err := json.Unmarshal([]byte(patterns), &j.Patterns); err != nil {
+		return nil, fmt.Errorf("decode recon URL patterns: %w", err)
 	}
 	j.RequestedAt = parseTS(requested)
 	j.StartedAt, j.FinishedAt = parseTSPtr(started), parseTSPtr(finished)

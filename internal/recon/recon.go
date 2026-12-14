@@ -136,11 +136,131 @@ func Enumerate(targets []scope.Target) []string {
 // upload unwieldy.
 const MaxProbeTargets = 50000
 
+// ProbePattern is a URL asset whose host is a wildcard, such as
+// "https://*.ui.com/distributors/": its path belongs on every host
+// subfinder finds under the host's wildcard, so the worker adds them after
+// enumeration.
+type ProbePattern struct {
+	Scheme string `json:"scheme,omitempty"` // http or https; empty when the entry had none
+	Host   string `json:"host"`             // the hostname as written, wildcards included
+	Base   string `json:"base"`             // the domain subfinder enumerates for it
+	Path   string `json:"path"`             // the path up to its first wildcard
+}
+
+// splitURL reads a scope URL target into its scheme, host and path, taking
+// entries without a scheme too ("api.example.com/v2"). It says false for
+// something that isn't a URL with a host.
+func splitURL(raw string) (scheme, host, path string, ok bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, " \t") {
+		return "", "", "", false
+	}
+	if !strings.Contains(s, "://") {
+		s = "//" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Hostname() == "" {
+		return "", "", "", false
+	}
+	return strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.EscapedPath(), true
+}
+
+// WildcardHost is the base domain a URL target's wildcard host enumerates:
+// "https://*.ui.com/x" or "*.zebra.com/x" give "ui.com" and
+// "zebra.com"; a wildcard inside a label ("us*.admin.example.com") gives
+// the label's parent ("admin.example.com"). An entry whose host has no
+// wildcard, or whose base isn't a domain ("www.paypal-*.com" → "com"),
+// says false: there is nothing subfinder can take.
+func WildcardHost(raw string) (string, bool) {
+	_, host, _, ok := splitURL(raw)
+	if !ok || !strings.Contains(host, "*") {
+		return "", false
+	}
+	i := strings.Index(host, "*")
+	if j := strings.Index(host[i:], "."); j >= 0 {
+		host = host[i+j+1:]
+	} else {
+		return "", false
+	}
+	base, err := NormalizeDomain(host)
+	if err != nil {
+		return "", false
+	}
+	return base, true
+}
+
+// URLPatterns returns the URL targets whose host is a wildcard, with their
+// paths cut at the first wildcard (only a prefix is a URL httpx can probe),
+// deduplicated and sorted.
+func URLPatterns(targets []scope.Target) []ProbePattern {
+	seen := map[ProbePattern]bool{}
+	var out []ProbePattern
+	for _, t := range targets {
+		if t.Kind != scope.KindURL {
+			continue
+		}
+		scheme, host, path, ok := splitURL(t.Value)
+		if !ok || !strings.Contains(host, "*") {
+			continue
+		}
+		base, ok := WildcardHost(t.Value)
+		if !ok {
+			continue
+		}
+		if i := strings.Index(path, "*"); i >= 0 {
+			path = path[:i]
+		}
+		p := ProbePattern{Scheme: scheme, Host: host, Base: base, Path: path}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Host != b.Host {
+			return a.Host < b.Host
+		}
+		if a.Scheme != b.Scheme {
+			return a.Scheme < b.Scheme
+		}
+		return a.Path < b.Path
+	})
+	return out
+}
+
+// CIDRs returns the IP ranges to probe, deduplicated and sorted. A range
+// has no single host, so the worker expands it on its own machine.
+func CIDRs(targets []scope.Target) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, t := range targets {
+		if t.Kind != scope.KindCIDR {
+			continue
+		}
+		v := strings.TrimSpace(t.Value)
+		if v == "" || seen[v] {
+			continue
+		}
+		if _, err := netip.ParsePrefix(v); err != nil {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Probe returns the hosts and URLs httpx should probe for the scope entries
 // the caller passes (everything but wildcards, whose found subdomains are
-// probed instead): a domain's host, a URL as written (so its path is
-// probed), and an IP. Patterns and CIDR ranges have no single host to
-// probe, and are skipped. The list is deduplicated and sorted.
+// probed instead): a domain's host, a URL, and an IP. A URL whose path has
+// a wildcard is probed at the path's concrete prefix ("https://example.com/
+// api/*" → "https://example.com/api/"). A URL whose host is a wildcard is
+// not a probe of its own: URLPatterns hands it to the worker to apply to
+// the hosts subfinder finds. Patterns and CIDR ranges have no single host
+// and are skipped (CIDRs reports the ranges for the worker). The list is
+// deduplicated and sorted.
 func Probe(targets []scope.Target) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -155,7 +275,7 @@ func Probe(targets []scope.Target) []string {
 	for _, t := range targets {
 		switch t.Kind {
 		case scope.KindURL:
-			add(t.Value)
+			addURL(t.Value, add)
 		case scope.KindDomain, scope.KindIP:
 			add(firstNonEmpty(t.Host, t.Value))
 		}
@@ -165,6 +285,27 @@ func Probe(targets []scope.Target) []string {
 		out = out[:MaxProbeTargets]
 	}
 	return out
+}
+
+// addURL adds a URL target to a probe list, reducing a wildcard path to its
+// concrete prefix and dropping a wildcard host (URLPatterns has it).
+func addURL(raw string, add func(string)) {
+	if !strings.Contains(raw, "*") {
+		add(raw)
+		return
+	}
+	scheme, host, path, ok := splitURL(raw)
+	if !ok || strings.Contains(host, "*") {
+		return
+	}
+	if i := strings.Index(path, "*"); i >= 0 {
+		path = path[:i]
+	}
+	v := host + path
+	if scheme != "" {
+		v = scheme + "://" + v
+	}
+	add(v)
 }
 
 // ReduceDomains normalises a list, drops duplicates, invalid values, and a

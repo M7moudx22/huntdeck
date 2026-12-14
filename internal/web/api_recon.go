@@ -89,8 +89,13 @@ type apiReconClaimRequest struct {
 }
 
 func reconJobJSON(j store.ReconJob) apiReconJob {
+	patterns := make([]apiReconPattern, 0, len(j.Patterns))
+	for _, p := range j.Patterns {
+		patterns = append(patterns, apiReconPattern{Scheme: p.Scheme, Host: p.Host, Base: p.Base, Path: p.Path})
+	}
 	return apiReconJob{ID: j.ID, Program: refJSON(j.Program), Kind: j.Kind, Target: j.Target, TargetKind: j.TargetKind,
 		Targets: append([]string{}, j.Targets...), Probes: append([]string{}, j.Probes...),
+		CIDRs: append([]string{}, j.CIDRs...), Patterns: patterns,
 		Status: j.Status, Results: j.ResultCount, ProbeCount: j.ProbeCount,
 		OutputPath: j.OutputPath,
 		ProbePath:  j.ProbePath, ProbeError: j.ProbeError,

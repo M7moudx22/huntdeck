@@ -745,15 +745,17 @@ func (s *server) reconAgain(w http.ResponseWriter, r *http.Request) {
 		// Re-read the program's scope: a run queued before a fix (or before
 		// the scope changed) shouldn't repeat its stale targets.
 		if p, err := s.Store.Program(ctx, job.Program.Platform, job.Program.Handle); err == nil {
-			job.Targets, job.Probes = programReconDomains(p), programReconProbes(p)
+			plan := programReconPlan(p)
+			job.Targets, job.Probes, job.CIDRs, job.Patterns = plan.Domains, plan.Probes, plan.CIDRs, plan.Patterns
 		}
-		if len(job.Targets) == 0 && len(job.Probes) == 0 {
+		if len(job.Targets) == 0 && len(job.Probes) == 0 && len(job.CIDRs) == 0 && len(job.Patterns) == 0 {
 			redirectRecon(w, r, "/recon", "err=recon-none")
 			return
 		}
 	}
 	if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: job.ProgramID, Kind: job.Kind,
-		Target: job.Target, TargetKind: job.TargetKind, Targets: job.Targets, Probes: job.Probes}); err != nil {
+		Target: job.Target, TargetKind: job.TargetKind, Targets: job.Targets, Probes: job.Probes,
+		CIDRs: job.CIDRs, Patterns: job.Patterns}); err != nil {
 		s.Log.Error("queue recon again", "err", err, "job", job.ID)
 		redirectRecon(w, r, "/recon", "err=recon-failed")
 		return
@@ -835,16 +837,20 @@ func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target
 		}
 		allowed := programReconAllowed(p)
 		if target != "" {
-			domains, probes := exactReconTargets(assetType, kind, target)
-			domains = filterReconTargets(domains, allowed)
-			probes = filterReconTargets(probes, allowed)
-			if len(domains) == 0 && len(probes) == 0 {
+			plan := exactReconPlan(assetType, kind, target, allowed)
+			if !plan.hasWork() {
 				invalid++
 				continue
 			}
-			jobTarget := strings.Join(domains, ",")
+			jobTarget := strings.Join(plan.Domains, ",")
 			if jobTarget == "" {
-				jobTarget = strings.Join(probes, ",")
+				jobTarget = strings.Join(plan.Probes, ",")
+			}
+			if jobTarget == "" {
+				jobTarget = strings.Join(plan.CIDRs, ",")
+			}
+			if jobTarget == "" {
+				jobTarget = plan.Patterns[0].Host
 			}
 			targetKind := kind
 			if targetKind == "" {
@@ -859,15 +865,15 @@ func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target
 				continue
 			}
 			if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: p.ID, Kind: store.ReconTargetJob,
-				Target: jobTarget, TargetKind: targetKind, Targets: domains, Probes: probes}); err != nil {
+				Target: jobTarget, TargetKind: targetKind, Targets: plan.Domains, Probes: plan.Probes,
+				CIDRs: plan.CIDRs, Patterns: plan.Patterns}); err != nil {
 				return created, active, invalid, err
 			}
 			created++
 			continue
 		}
-		domains := programReconDomains(p)
-		probes := programReconProbes(p)
-		if len(domains) == 0 && len(probes) == 0 {
+		plan := programReconPlan(p)
+		if !plan.hasWork() {
 			invalid++
 			continue
 		}
@@ -880,7 +886,7 @@ func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target
 			continue
 		}
 		if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: p.ID, Kind: store.ReconProgramJob,
-			Targets: domains, Probes: probes}); err != nil {
+			Targets: plan.Domains, Probes: plan.Probes, CIDRs: plan.CIDRs, Patterns: plan.Patterns}); err != nil {
 			return created, active, invalid, err
 		}
 		created++
@@ -903,19 +909,15 @@ func (s *server) queueAllRecon(ctx context.Context, q string) (created, active, 
 	}
 	jobs := make([]store.ReconJob, 0, len(programs))
 	for _, p := range programs {
-		// Classify by what the target is, not by the platform's asset type:
+		// Classify by what each target is, not by the platform's asset type:
 		// HackerOne and others file "*.example.com" as a URL, while its
 		// target is a wildcard subfinder must enumerate.
-		var wildcards, rest []scope.Target
+		targets := make([]scope.Target, 0, len(p.Targets))
 		for _, st := range p.Targets {
-			if st.Target.Kind == scope.KindWildcard {
-				wildcards = append(wildcards, st.Target)
-			} else {
-				rest = append(rest, st.Target)
-			}
+			targets = append(targets, st.Target)
 		}
-		domains, probes := recon.Enumerate(wildcards), recon.Probe(rest)
-		if len(domains) == 0 && len(probes) == 0 {
+		plan := planRecon(targets, nil)
+		if !plan.hasWork() {
 			invalid++
 			continue
 		}
@@ -923,7 +925,8 @@ func (s *server) queueAllRecon(ctx context.Context, q string) (created, active, 
 			active++
 			continue
 		}
-		jobs = append(jobs, store.ReconJob{ProgramID: p.ID, Kind: store.ReconProgramJob, Targets: domains, Probes: probes})
+		jobs = append(jobs, store.ReconJob{ProgramID: p.ID, Kind: store.ReconProgramJob,
+			Targets: plan.Domains, Probes: plan.Probes, CIDRs: plan.CIDRs, Patterns: plan.Patterns})
 	}
 	if err := s.Store.CreateReconJobs(ctx, jobs); err != nil {
 		return 0, 0, 0, err
@@ -931,42 +934,83 @@ func (s *server) queueAllRecon(ctx context.Context, q string) (created, active, 
 	return len(jobs), active, invalid, nil
 }
 
-// programReconDomains are the domains to enumerate for a program's whole
-// in-scope scope: only wildcard targets name subdomains to find. The target's
-// kind, not the platform's asset type, decides: a "*.example.com" filed as a
-// URL is still a wildcard. A listed URL or domain is probed, never widened to
-// its parent.
-func programReconDomains(p *store.ProgramDetail) []string {
-	var targets []scope.Target
-	for _, e := range p.Entries {
-		if !e.InScope || e.RemovedAt != nil {
-			continue
-		}
-		for _, t := range e.Targets {
-			if t.Kind == scope.KindWildcard {
-				targets = append(targets, t)
-			}
-		}
-	}
-	return recon.Enumerate(targets)
+// reconPlan is everything one run does with a program's in-scope targets:
+// the domains to enumerate, the hosts and URLs to probe, the IP ranges the
+// worker expands and the URL patterns it applies to the hosts it finds.
+type reconPlan struct {
+	Domains  []string
+	Probes   []string
+	CIDRs    []string
+	Patterns []recon.ProbePattern
 }
 
-// programReconProbes are the hosts and URLs httpx probes as listed for a
-// program's whole scope: every in-scope target that isn't a wildcard.
-func programReconProbes(p *store.ProgramDetail) []string {
+// planRecon classifies scope targets by what they are, whichever asset type
+// the platform filed them under (HackerOne files "*.example.com" as a URL):
+//
+//   - a wildcard is enumerated by subfinder;
+//   - a URL whose host is a wildcard ("https://*.example.com/x") enumerates
+//     the wildcard's base and applies its path to the hosts found;
+//   - a URL whose path has a wildcard is probed at the path's prefix;
+//   - a domain, URL or IP is probed as listed;
+//   - an IP range is expanded and probed by the worker.
+//
+// Nothing is widened to a parent. allowed, when not nil, keeps only hosts
+// the program's in-scope assets name.
+func planRecon(targets []scope.Target, allowed map[string]bool) reconPlan {
+	var wildcards, rest []scope.Target
+	var extra []string
+	for _, t := range targets {
+		switch {
+		case t.Kind == scope.KindWildcard:
+			wildcards = append(wildcards, t)
+		default:
+			if t.Kind == scope.KindURL {
+				if base, ok := recon.WildcardHost(t.Value); ok {
+					extra = append(extra, base)
+				}
+			}
+			rest = append(rest, t)
+		}
+	}
+	plan := reconPlan{
+		Domains:  recon.ReduceDomains(append(recon.Enumerate(wildcards), extra...)),
+		Probes:   recon.Probe(rest),
+		CIDRs:    recon.CIDRs(targets),
+		Patterns: recon.URLPatterns(targets),
+	}
+	if allowed != nil {
+		plan.Domains = filterReconTargets(plan.Domains, allowed)
+		plan.Probes = filterReconTargets(plan.Probes, allowed)
+		plan.CIDRs = slices.DeleteFunc(plan.CIDRs, func(v string) bool { return !allowed[strings.ToLower(v)] })
+		plan.Patterns = slices.DeleteFunc(plan.Patterns, func(p recon.ProbePattern) bool { return !allowed[p.Base] })
+	}
+	return plan
+}
+
+// hasWork says whether a plan would run anything.
+func (p reconPlan) hasWork() bool {
+	return len(p.Domains) > 0 || len(p.Probes) > 0 || len(p.CIDRs) > 0 || len(p.Patterns) > 0
+}
+
+// programReconPlan is the whole-scope plan of a program's in-scope entries.
+func programReconPlan(p *store.ProgramDetail) reconPlan {
 	var targets []scope.Target
 	for _, e := range p.Entries {
 		if !e.InScope || e.RemovedAt != nil {
 			continue
 		}
-		for _, t := range e.Targets {
-			if t.Kind != scope.KindWildcard {
-				targets = append(targets, t)
-			}
-		}
+		targets = append(targets, e.Targets...)
 	}
-	return recon.Probe(targets)
+	return planRecon(targets, nil)
 }
+
+// programReconDomains are the domains to enumerate for a program's whole
+// in-scope scope.
+func programReconDomains(p *store.ProgramDetail) []string { return programReconPlan(p).Domains }
+
+// programReconProbes are the hosts and URLs httpx probes for a program's
+// whole scope.
+func programReconProbes(p *store.ProgramDetail) []string { return programReconPlan(p).Probes }
 
 // programReconAllowed is every host a program's in-scope assets name: a
 // chosen target has to be one of them, so out-of-scope hosts can't be
@@ -978,6 +1022,12 @@ func programReconAllowed(p *store.ProgramDetail) map[string]bool {
 			continue
 		}
 		for _, t := range e.Targets {
+			if t.Kind == scope.KindCIDR {
+				// A range names no host, but it is still what its job may
+				// expand, so a chosen range has to be one of these.
+				allowed[strings.ToLower(strings.TrimSpace(t.Value))] = true
+				continue
+			}
 			if t.Host == "" {
 				continue
 			}
@@ -1010,13 +1060,10 @@ func reconTargetHost(raw string) string {
 	return strings.ToLower(raw)
 }
 
-// exactReconTargets turns one chosen target into what to run for it: a
-// wildcard becomes the domains subfinder enumerates (losing its "*.",
-// because subfinder refuses it), while a domain, URL or IP becomes an httpx
-// probe target as listed. The target's kind decides, not the asset type the
-// platform filed it under (HackerOne files "*.example.com" as a URL). Nothing
-// is widened to its parent.
-func exactReconTargets(assetType, kind, raw string) (domains, probes []string) {
+// exactReconPlan turns one chosen target into what to run for it. The
+// target's kind decides, not the asset type the platform filed it under, and
+// nothing is widened to its parent.
+func exactReconPlan(assetType, kind, raw string, allowed map[string]bool) reconPlan {
 	at := assetType
 	if at == "" {
 		if kind == scope.KindWildcard {
@@ -1031,15 +1078,13 @@ func exactReconTargets(assetType, kind, raw string) (domains, probes []string) {
 			targets = []scope.Target{{Kind: scope.KindDomain, Value: d, Host: d}}
 		}
 	}
-	var wild, rest []scope.Target
-	for _, t := range targets {
-		if t.Kind == scope.KindWildcard {
-			wild = append(wild, t)
-		} else {
-			rest = append(rest, t)
-		}
-	}
-	return recon.Enumerate(wild), recon.Probe(rest)
+	return planRecon(targets, allowed)
+}
+
+// exactReconTargets is exactReconPlan's domains and probes.
+func exactReconTargets(assetType, kind, raw string) (domains, probes []string) {
+	plan := exactReconPlan(assetType, kind, raw, nil)
+	return plan.Domains, plan.Probes
 }
 
 func parseReconKey(v string) (store.ProgramKey, bool) {

@@ -16,6 +16,13 @@ version.
 - A whole-program run's probe list now holds up to 50,000 in-scope hosts and
   URLs (was 10,000), so programs with a scope in the thousands are probed in
   full rather than losing the tail.
+- Recon now covers the scope entries it used to leave out. A scope URL with a
+  wildcard in its path (`https://example.com/api/*`) is probed at the concrete
+  prefix before it instead of being dropped for its `*`; a URL whose host is a
+  wildcard (`https://*.example.com/app/*`) enumerates the host's base domain
+  and applies its path to every host found; and IP ranges are expanded on the
+  worker's machine (`HUNTDECK_RECON_CIDR_HOSTS`, 65,536 addresses per job) and
+  probed, instead of being skipped.
 - The Recon page's **Queue control** panel runs the whole queue: **Stop all**
   cancels every queued and running job and asks the worker to pause (a worker
   that is offline pauses when it next checks in), **Resume all** puts the
