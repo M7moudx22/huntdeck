@@ -6,10 +6,13 @@
 // read-only copy or without JS.
 (() => {
   "use strict";
+  let stopTerminalPolling = null;
+  let updateTerminalStatus = null;
   initProbe();
   initTabs();
   initCollapse();
   initControl();
+  updateTerminalStatus = initTerminal();
 
   const unfinished = new Set(["queued", "running", "paused"]);
   const terminal = new Set(["done", "failed", "canceled"]);
@@ -37,6 +40,7 @@
     if (reloading) return;
     reloading = true;
     stop();
+    if (stopTerminalPolling) stopTerminalPolling();
     location.reload();
   }
 
@@ -54,6 +58,7 @@
       } catch {
         continue;
       }
+      if (job && job.status && updateTerminalStatus) updateTerminalStatus(job.status);
       if (!job || terminal.has(job.status)) {
         // Finished: show the page the server renders now, with its results
         // and without the cancel button. The reloaded page has no
@@ -94,6 +99,297 @@
     else start();
   });
   start();
+
+  // Terminal: streams the run's stored log lines as the worker reports them,
+  // with source filters, follow-scroll, copy, clear, refresh and download. It
+  // only polls while the job is unfinished and the tab is visible.
+  function initTerminal() {
+    const terminal = document.querySelector("[data-recon-terminal]");
+    if (!terminal) return null;
+    const jobID = terminal.dataset.reconJobLog || "";
+    if (!jobID) return null;
+    let jobStatus = terminal.dataset.reconJobStatus || "";
+    let live = terminal.dataset.reconLogLive === "1";
+    const linesEl = terminal.querySelector("[data-term-lines]");
+    const scroll = terminal.querySelector("[data-term-scroll]");
+    const empty = terminal.querySelector("[data-term-empty]");
+    const totalEl = terminal.querySelector("[data-term-total]");
+    const copyBtn = terminal.querySelector("[data-term-copy]");
+    const copyLabel = copyBtn && copyBtn.querySelector("[data-term-copy-label]");
+    const clearBtn = terminal.querySelector("[data-term-clear]");
+    const refreshBtn = terminal.querySelector("[data-term-refresh]");
+    const autoscroll = terminal.querySelector("[data-term-autoscroll]");
+    const filterBtns = Array.from(terminal.querySelectorAll("[data-term-filter]"));
+    const statusEl = terminal.querySelector("[data-term-status]");
+    const statusLabel = statusEl && statusEl.querySelector("[data-term-status-label]");
+    if (!linesEl || !scroll) return null;
+
+    const initialEmpty = empty ? empty.textContent.trim() : "";
+    const statusLabels = {
+      queued: "Waiting",
+      running: "Live",
+      paused: "Paused",
+      done: "Finished",
+      failed: "Failed",
+      canceled: "Stopped",
+    };
+    const nf = new Intl.NumberFormat();
+    let entries = [];
+    let cursor = 0;
+    let sourceFilter = "all";
+    let cleared = false;
+    let active = false;
+    let timer = 0;
+    let inFlight = false;
+
+    function formatTime(value) {
+      const d = new Date(value);
+      if (Number.isNaN(d.getTime())) return String(value || "");
+      return d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    }
+
+    function entryFromLine(el) {
+      const textEl = el.querySelector(".term-text");
+      return {
+        id: Number(el.dataset.logId) || 0,
+        at: el.dataset.logAt || "",
+        source: el.dataset.logSource || "worker",
+        kind: el.dataset.logKind || "log",
+        text: textEl ? textEl.textContent : "",
+      };
+    }
+
+    function lineEl(entry) {
+      const line = document.createElement("div");
+      line.className = "term-line term-" + entry.source + " term-kind-" + entry.kind;
+      line.dataset.logId = String(entry.id);
+      line.dataset.logAt = entry.at;
+      line.dataset.logSource = entry.source;
+      line.dataset.logKind = entry.kind;
+      if (sourceFilter !== "all" && entry.source !== sourceFilter) line.classList.add("term-hidden");
+      const time = document.createElement("span");
+      time.className = "term-time";
+      time.textContent = formatTime(entry.at);
+      time.title = entry.at;
+      const source = document.createElement("span");
+      source.className = "term-source";
+      source.textContent = entry.source;
+      line.append(time, source);
+      if (entry.kind === "command") {
+        const prompt = document.createElement("span");
+        prompt.className = "term-prompt";
+        prompt.setAttribute("aria-hidden", "true");
+        prompt.textContent = "$";
+        line.append(prompt);
+      }
+      const text = document.createElement("span");
+      text.className = "term-text";
+      text.textContent = entry.text;
+      line.append(text);
+      return line;
+    }
+
+    function updateEmpty() {
+      if (!empty) return;
+      const visible = entries.some((e) => sourceFilter === "all" || e.source === sourceFilter);
+      empty.hidden = visible;
+      if (!visible) {
+        if (!entries.length) {
+          empty.textContent = cleared
+            ? "Terminal cleared. New output appears here as it streams; Refresh shows the stored lines again."
+            : initialEmpty;
+        } else {
+          empty.textContent = "No " + sourceFilter + " output yet.";
+        }
+      }
+    }
+
+    function setTotal(total) {
+      if (!totalEl || typeof total !== "number") return;
+      totalEl.textContent = nf.format(total) + (total === 1 ? " line" : " lines");
+    }
+
+    function stick() {
+      if (autoscroll && autoscroll.checked) scroll.scrollTop = scroll.scrollHeight;
+    }
+
+    function appendEntries(list) {
+      const frag = document.createDocumentFragment();
+      for (const raw of list) {
+        if (!raw || typeof raw.text !== "string") continue;
+        const entry = {
+          id: Number(raw.id) || 0,
+          at: raw.at || "",
+          source: raw.source || "worker",
+          kind: raw.kind || "log",
+          text: raw.text,
+        };
+        if (!entry.text) continue;
+        entries.push(entry);
+        if (entry.id > cursor) cursor = entry.id;
+        frag.append(lineEl(entry));
+      }
+      if (frag.childNodes.length) linesEl.append(frag);
+      updateEmpty();
+      stick();
+    }
+
+    function setFilter(source) {
+      sourceFilter = source;
+      for (const btn of filterBtns) {
+        const on = btn.dataset.termFilter === source;
+        btn.classList.toggle("on", on);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+      }
+      for (const line of linesEl.querySelectorAll(".term-line")) {
+        line.classList.toggle("term-hidden", source !== "all" && line.dataset.logSource !== source);
+      }
+      updateEmpty();
+    }
+
+    function formatEntry(entry) {
+      const body = entry.kind === "command" ? "$ " + entry.text : entry.text;
+      return "[" + formatTime(entry.at) + "] " + entry.source + ": " + body;
+    }
+
+    function copyText(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        return navigator.clipboard.writeText(text);
+      }
+      return new Promise((ok, bad) => {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.cssText = "position:fixed;left:-9999px;top:0";
+        document.body.append(ta);
+        ta.select();
+        let fine = false;
+        try {
+          fine = document.execCommand("copy");
+        } catch {
+          fine = false;
+        }
+        ta.remove();
+        if (fine) ok();
+        else bad(new Error("copy failed"));
+      });
+    }
+
+    function copied(say) {
+      if (copyLabel) copyLabel.textContent = say;
+      if (!copyBtn) return;
+      copyBtn.classList.add("copied");
+      setTimeout(() => {
+        copyBtn.classList.remove("copied");
+        if (copyLabel) copyLabel.textContent = "Copy";
+      }, 1200);
+    }
+
+    function setStatus(label) {
+      if (!statusLabel) return;
+      statusLabel.textContent = label;
+      if (statusEl) statusEl.classList.toggle("recon-term-disconnected", label === "Reconnecting");
+    }
+
+    function setJobStatus(status) {
+      if (!status || !statusLabels[status] || status === jobStatus) return;
+      jobStatus = status;
+      if (statusEl) statusEl.className = "recon-term-status recon-term-" + status;
+      if (statusLabel) statusLabel.textContent = statusLabels[status];
+      live = status === "queued" || status === "running" || status === "paused";
+    }
+
+    function stopPolling() {
+      active = false;
+      if (timer) clearTimeout(timer);
+      timer = 0;
+    }
+
+    async function pollLogs() {
+      if (inFlight) return 1500;
+      inFlight = true;
+      try {
+        const res = await fetch(
+          "/api/v1/recon/jobs/" + encodeURIComponent(jobID) + "/logs?after=" +
+            encodeURIComponent(String(cursor)) + "&limit=500",
+          {
+            headers: { Accept: "application/json" },
+            credentials: "same-origin",
+            cache: "no-store",
+          },
+        );
+        if (!res.ok) {
+          if (live) setStatus("Reconnecting");
+          return 3000;
+        }
+        const data = await res.json();
+        if (live) setStatus(statusLabels[jobStatus] || "Live");
+        if (data && Array.isArray(data.logs) && data.logs.length) {
+          appendEntries(data.logs);
+          if (data.next) cursor = Math.max(cursor, Number(data.next) || 0);
+        }
+        if (data) setTotal(data.total);
+        if (data && data.has_more) return 80;
+        return jobStatus === "queued" || jobStatus === "paused" ? 3000 : 1500;
+      } catch {
+        if (live) setStatus("Reconnecting");
+        return 3000;
+      } finally {
+        inFlight = false;
+      }
+    }
+
+    async function tick() {
+      if (!active) return;
+      const delay = await pollLogs();
+      if (!active) return;
+      timer = setTimeout(tick, delay);
+    }
+
+    function startPolling() {
+      if (!live || active) return;
+      active = true;
+      tick();
+    }
+
+    for (const line of linesEl.querySelectorAll(".term-line")) {
+      const entry = entryFromLine(line);
+      entries.push(entry);
+      if (entry.id > cursor) cursor = entry.id;
+    }
+    updateEmpty();
+    stick();
+
+    for (const btn of filterBtns) {
+      btn.addEventListener("click", () => setFilter(btn.dataset.termFilter || "all"));
+    }
+    if (autoscroll) autoscroll.addEventListener("change", stick);
+    if (copyBtn) {
+      copyBtn.addEventListener("click", () => {
+        const text = entries.map(formatEntry).join("\n");
+        copyText(text).then(() => copied("Copied"), () => copied("Couldn't copy"));
+      });
+    }
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        entries = [];
+        cleared = true;
+        linesEl.replaceChildren();
+        updateEmpty();
+      });
+    }
+    if (refreshBtn) refreshBtn.addEventListener("click", () => location.reload());
+
+    if (live) {
+      stopTerminalPolling = stopPolling;
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) stopPolling();
+        else startPolling();
+      });
+      if (!document.hidden) startPolling();
+    }
+    return setJobStatus;
+  }
 
   // Queue control panel: its counts and which buttons apply follow the queue
   // while the page is open, so Stop all greys out once nothing is waiting and

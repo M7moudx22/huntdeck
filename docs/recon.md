@@ -385,6 +385,34 @@ because the newest runs' pages still point at those screenshots and responses;
 HuntDeck drops the older runs from its jobs list and a program's Subdomains tab
 at the same time, so no page is left pointing at a file that has gone.
 
+## Live terminal
+
+Every job page (`/recon/<id>`) has an interactive **Terminal** panel that
+streams what the worker is doing while it runs: its own progress lines, the
+exact shell-quoted commands it executes for `subfinder` and `httpx`, and their
+live verbose stderr. For a batch, the shared subfinder and httpx lines appear
+on every job in the batch, while each job's own lines stay on its page. The
+worker turns on verbose output (`-v -nc`) for the main subfinder and httpx
+runs and removes `-silent` and colour flags from those commands, since
+`subfinder` and `httpx` reject `-v` with `-silent`; screenshot runs keep their
+own flags. Lines have ANSI colours and control characters removed and are
+bounded in length before they are stored.
+
+HuntDeck keeps a job's newest 5,000 terminal lines (shared lines are stored
+once and linked to every job that showed them), in SQLite alongside the job;
+they never go into seeds or leave your HuntDeck instance. Deleting a job or
+resetting recon removes its lines, and pruning an old run removes the lines
+only it linked to. The panel loads the newest lines with the page and then
+polls after the last line's id, so new output appears without reloading.
+**Worker**, **subfinder** and **httpx** filter the view, **Follow** keeps the
+newest line in sight, **Copy** copies the loaded lines, **Clear** empties the
+view (new lines still stream in; **Refresh** brings the stored lines back),
+**Refresh** reloads the page, and **Download** saves every stored line as a
+plain-text `_terminal.log` with timestamps and `$` command prefixes. Polling
+pauses while the tab is hidden and stops when the job finishes; the page
+then reloads once to show the finished state. A read-only copy serves no
+recon pages or terminal API.
+
 ## Where to see the results
 
 - **Recon** (`/recon`): the worker's state, its output directory, queued and
@@ -393,7 +421,8 @@ at the same time, so no page is left pointing at a file that has gone.
   previews five programs, with a **Show all** arrow for the rest of the
   page).
 - **A job** (`/recon/<id>`): its targets, timestamps, the files the worker
-  saved (subfinder's and httpx's probe), and a **Results** panel whose
+  saved (subfinder's and httpx's probe), the **Terminal** panel described
+  above, and a **Results** panel whose
   **Subdomain** and **HTTP probe** tabs switch between what subfinder found
   and the probe table, each previewing five rows with a **Show all** arrow,
   and a plain-text download for each.
@@ -409,12 +438,15 @@ at the same time, so no page is left pointing at a file that has gone.
   Both are plain text ready to pipe, take `q=` to filter and `download=1` to
   save them.
 - **API**: `GET /api/v1/recon/jobs`, `GET /api/v1/recon/jobs/{id}`,
-  `POST /api/v1/recon/jobs` (queue), and the worker's
-  `POST /api/v1/recon/jobs/claim`, `…/jobs/release` (return a paused batch's
-  other running jobs to the queue), `…/{id}/complete`, `…/{id}/fail`,
+  `POST /api/v1/recon/jobs` (queue), `GET /api/v1/recon/jobs/{id}/logs`
+  (a job's terminal lines after an `after` cursor, with `limit`, `has_more`
+  and `next`), and the worker's `POST /api/v1/recon/logs` (report terminal
+  lines), `POST /api/v1/recon/jobs/claim`, `…/jobs/release` (return a paused
+  batch's other running jobs to the queue), `…/{id}/complete`, `…/{id}/fail`,
   `POST /api/v1/recon/worker` (heartbeat, whose `paused_jobs` list names the
   worker's individually paused jobs) and `GET /api/v1/recon/worker`.
-  The API page (`/api`) documents them all.
+  The job page also offers `GET /recon/{id}/logs.txt` for the whole terminal
+  as plain text. The API page (`/api`) documents them all.
 
 Results are yours, not public data: HuntDeck never puts them in seeds, and a
 read-only copy doesn't serve recon at all.

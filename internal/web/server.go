@@ -264,6 +264,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("POST /recon/workers/{name}/forget", s.reconForgetWorker)
 	mux.HandleFunc("GET /recon/{id}", s.reconJob)
 	mux.HandleFunc("GET /recon/{id}/results.txt", s.reconDownload)
+	mux.HandleFunc("GET /recon/{id}/logs.txt", s.reconLogDownload)
 	mux.HandleFunc("GET /recon/{id}/probe.txt", s.reconProbeDownload)
 	mux.HandleFunc("GET /recon/{id}/probe/{seq}/shot", s.reconProbeShot)
 	mux.HandleFunc("GET /recon/{id}/probe/{seq}/response", s.reconProbeResponse)
@@ -387,6 +388,8 @@ func (s *server) apiRoutes() []apiRoute {
 		{"POST /api/v1/recon/jobs/release", s.apiReconRelease},
 		{"POST /api/v1/recon/jobs/{id}/complete", s.apiReconComplete},
 		{"POST /api/v1/recon/jobs/{id}/fail", s.apiReconFail},
+		{"POST /api/v1/recon/logs", s.apiReconLogs},
+		{"GET /api/v1/recon/jobs/{id}/logs", s.apiReconJobLogs},
 		{"POST /api/v1/recon/worker", s.apiReconHeartbeat},
 		{"GET /api/v1/recon/worker", s.apiReconWorkers},
 		{"GET /api/v1/match", s.conditional(s.apiMatch)},

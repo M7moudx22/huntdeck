@@ -181,4 +181,6 @@ var seedLeftOut = map[string]string{
 	"recon_probe_lines":     "the user's own reconnaissance results",
 	"recon_findings":        "the user's own reconnaissance results",
 	"recon_workers":         "the user's own reconnaissance worker",
+	"recon_logs":            "the user's own reconnaissance terminal output",
+	"recon_job_logs":        "the user's own reconnaissance terminal output",
 }

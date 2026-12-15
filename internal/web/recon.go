@@ -317,8 +317,14 @@ func (s *server) reconJob(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
+	logs, logTotal, err := s.Store.ReconLogTail(ctx, id, 500)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	s.render(w, r, http.StatusOK, "reconjob", pageData{Title: "Recon: " + job.Program.Name, Nav: "recon", Data: reconJobData{
 		Job: *job, Results: results, Total: total, Pager: newPager(r, perPage, total), Query: q,
+		Logs: logs, LogTotal: logTotal, LogDownloadURL: "/recon/" + r.PathValue("id") + "/logs.txt",
 		ProbeLines: probeLines, ProbeTotal: probeTotal, ProbePager: newPagerParam(r, "hpage", probePerPage, probeTotal),
 		ProbeQuery: hq, RespQuery: rq, ProbeRegex: useRegex, RespError: respErr, RespTruncated: truncated,
 		ProbeClass: probeClass, ClassChips: classChips, CapturedOnly: capturedOnly, CapturedCount: capturedCount,
@@ -358,6 +364,51 @@ func (s *server) reconDownload(w http.ResponseWriter, r *http.Request) {
 		_, err := io.WriteString(w, v+"\n")
 		return err
 	})
+}
+
+// reconLogDownload streams one run's stored terminal lines as plain text.
+func (s *server) reconLogDownload(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		http.NotFound(w, r)
+		return
+	}
+	id, ok := parseID(r.PathValue("id"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	job, err := s.Store.ReconJob(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+reconFileName(job)+`_terminal.log"`)
+	w.Header().Set("Cache-Control", "no-store")
+	var after int64
+	for {
+		logs, _, more, err := s.Store.ReconLogs(r.Context(), id, after, 1000)
+		if err != nil || len(logs) == 0 {
+			return
+		}
+		for _, l := range logs {
+			text := l.Text
+			if l.Kind == "command" {
+				text = "$ " + text
+			}
+			if _, err := io.WriteString(w, "["+l.At.UTC().Format("2006-01-02 15:04:05")+"] ["+l.Source+"] "+text+"\n"); err != nil {
+				return
+			}
+			after = l.ID
+		}
+		if !more {
+			return
+		}
+	}
 }
 
 // programSubdomains streams every subdomain found for a program.

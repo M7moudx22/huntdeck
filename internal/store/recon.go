@@ -100,6 +100,30 @@ type ReconProbe struct {
 	Response   string
 }
 
+// ReconLog is one line of a run's terminal: the worker's own progress, an
+// exact command it ran, or live stdout/stderr from subfinder or httpx.
+type ReconLog struct {
+	ID     int64
+	At     time.Time
+	Source string // worker, subfinder or httpx
+	Kind   string // log, command, stdout or stderr
+	Text   string
+}
+
+// ReconLogEntry is one line a worker wants stored for one or more jobs.
+type ReconLogEntry struct {
+	At     time.Time
+	Source string
+	Kind   string
+	Text   string
+	JobIDs []int64
+}
+
+// ReconLogMaxPerJob bounds a job's stored terminal history. A batch's lines
+// are shared between its jobs, so keeping the newest links per job also
+// bounds the whole table as old runs are pruned.
+const ReconLogMaxPerJob = 5000
+
 // ReconWorker is a subfinder worker on the user's machine.
 type ReconWorker struct {
 	Name       string
@@ -830,9 +854,13 @@ func (s *Store) ResetRecon(ctx context.Context) (int, error) {
 		if err := t.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_jobs`).Scan(&n); err != nil {
 			return fmt.Errorf("count recon jobs: %w", err)
 		}
-		// recon_results and recon_probe_lines cascade with their job.
+		// recon_results, recon_probe_lines and recon_job_logs cascade with
+		// their job; the log rows themselves are shared, so remove them here.
 		if _, err := t.tx.ExecContext(ctx, `DELETE FROM recon_jobs`); err != nil {
 			return fmt.Errorf("reset recon jobs: %w", err)
+		}
+		if _, err := t.tx.ExecContext(ctx, `DELETE FROM recon_logs`); err != nil {
+			return fmt.Errorf("reset recon logs: %w", err)
 		}
 		if _, err := t.tx.ExecContext(ctx, `DELETE FROM recon_findings`); err != nil {
 			return fmt.Errorf("reset recon findings: %w", err)
@@ -870,8 +898,239 @@ func (s *Store) PruneReconJobs(ctx context.Context, programID int64, keep int) e
 			programID, programID); err != nil {
 			return fmt.Errorf("forget pruned recon runs: %w", err)
 		}
+		return cleanupOrphanReconLogsTx(ctx, t.tx)
+	})
+}
+
+// uniquePositiveIDs drops repeated and non-positive job ids, keeping order.
+func uniquePositiveIDs(ids []int64) []int64 {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[int64]bool, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// cleanupOrphanReconLogsTx removes log rows no job links to any more. Links
+// cascade when a job is removed, and trimming a job leaves its old rows
+// orphaned until this runs.
+func cleanupOrphanReconLogsTx(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM recon_logs
+		WHERE NOT EXISTS (
+			SELECT 1 FROM recon_job_logs jl WHERE jl.log_id = recon_logs.id
+		)`); err != nil {
+		return fmt.Errorf("clean up orphaned recon logs: %w", err)
+	}
+	return nil
+}
+
+// trimReconJobLogsTx keeps a job's newest keep log links, removing older
+// links and returning how many links were removed. The log rows themselves
+// are cleaned up by cleanupOrphanReconLogsTx.
+func trimReconJobLogsTx(ctx context.Context, tx *sql.Tx, jobID int64, keep int) (int64, error) {
+	var res sql.Result
+	var err error
+	if keep <= 0 {
+		res, err = tx.ExecContext(ctx, `DELETE FROM recon_job_logs WHERE job_id = ?`, jobID)
+	} else {
+		res, err = tx.ExecContext(ctx, `
+			DELETE FROM recon_job_logs
+			WHERE job_id = ? AND log_id <= (
+				SELECT log_id FROM recon_job_logs
+				WHERE job_id = ? ORDER BY log_id DESC LIMIT 1 OFFSET ?
+			)`, jobID, jobID, keep)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("trim recon job logs: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("trim recon job logs: %w", err)
+	}
+	return n, nil
+}
+
+// AppendReconLogs stores one worker batch of terminal lines, linking each
+// line only to the jobs that still exist. Lines past ReconLogMaxPerJob per
+// job are dropped from the oldest end, and rows no job links to are removed.
+// It returns how many lines were stored.
+func (s *Store) AppendReconLogs(ctx context.Context, entries []ReconLogEntry) (int, error) {
+	if len(entries) == 0 {
+		return 0, nil
+	}
+	stored := 0
+	err := s.Write(ctx, func(t *Tx) error {
+		stored = 0
+		exists, err := t.tx.PrepareContext(ctx, `SELECT 1 FROM recon_jobs WHERE id = ?`)
+		if err != nil {
+			return fmt.Errorf("prepare recon job check: %w", err)
+		}
+		defer func() { _ = exists.Close() }()
+		insertLog, err := t.tx.PrepareContext(ctx, `
+			INSERT INTO recon_logs (created_at, source, kind, text) VALUES (?, ?, ?, ?) RETURNING id`)
+		if err != nil {
+			return fmt.Errorf("prepare recon log insert: %w", err)
+		}
+		defer func() { _ = insertLog.Close() }()
+		insertLink, err := t.tx.PrepareContext(ctx, `
+			INSERT OR IGNORE INTO recon_job_logs (job_id, log_id) VALUES (?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare recon job log link: %w", err)
+		}
+		defer func() { _ = insertLink.Close() }()
+		// Worker batches share job ids across many lines; check each job once
+		// inside this transaction.
+		known := map[int64]bool{}
+		affected := map[int64]bool{}
+		for _, e := range entries {
+			ids := uniquePositiveIDs(e.JobIDs)
+			live := make([]int64, 0, len(ids))
+			for _, id := range ids {
+				ok, cached := known[id]
+				if !cached {
+					var one int
+					err := exists.QueryRowContext(ctx, id).Scan(&one)
+					if err != nil && !errors.Is(err, sql.ErrNoRows) {
+						return fmt.Errorf("check recon job %d for log: %w", id, err)
+					}
+					ok = err == nil
+					known[id] = ok
+				}
+				if ok {
+					live = append(live, id)
+				}
+			}
+			if len(live) == 0 {
+				continue
+			}
+			at := e.At
+			if at.IsZero() {
+				at = s.Now()
+			}
+			var logID int64
+			if err := insertLog.QueryRowContext(ctx, ts(at), e.Source, e.Kind, e.Text).Scan(&logID); err != nil {
+				return fmt.Errorf("append recon log: %w", err)
+			}
+			for _, id := range live {
+				if _, err := insertLink.ExecContext(ctx, id, logID); err != nil {
+					return fmt.Errorf("link recon log to job %d: %w", id, err)
+				}
+				affected[id] = true
+			}
+			stored++
+		}
+		for id := range affected {
+			if _, err := trimReconJobLogsTx(ctx, t.tx, id, ReconLogMaxPerJob); err != nil {
+				return err
+			}
+		}
+		if len(affected) > 0 {
+			return cleanupOrphanReconLogsTx(ctx, t.tx)
+		}
 		return nil
 	})
+	if err != nil {
+		return 0, err
+	}
+	return stored, nil
+}
+
+// TrimReconLogs keeps a job's newest keep terminal lines and removes the
+// older links plus any log rows left orphaned. keep <= 0 removes them all.
+func (s *Store) TrimReconLogs(ctx context.Context, jobID int64, keep int) (int, error) {
+	var removed int64
+	err := s.Write(ctx, func(t *Tx) error {
+		var err error
+		removed, err = trimReconJobLogsTx(ctx, t.tx, jobID, keep)
+		if err != nil {
+			return err
+		}
+		return cleanupOrphanReconLogsTx(ctx, t.tx)
+	})
+	return int(removed), err
+}
+
+// scanReconLogs reads log rows in the order the query returns them.
+func scanReconLogs(rows *sql.Rows) ([]ReconLog, error) {
+	var out []ReconLog
+	for rows.Next() {
+		var l ReconLog
+		var at string
+		if err := rows.Scan(&l.ID, &at, &l.Source, &l.Kind, &l.Text); err != nil {
+			return nil, err
+		}
+		l.At = parseTS(at)
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// ReconLogs returns a job's terminal lines after cursor id, oldest first,
+// and whether more newer lines remain. limit <= 0 uses 500.
+func (s *Store) ReconLogs(ctx context.Context, jobID, after int64, limit int) ([]ReconLog, int, bool, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := s.db.R.QueryContext(ctx, `
+		SELECT l.id, l.created_at, l.source, l.kind, l.text
+		FROM recon_job_logs jl JOIN recon_logs l ON l.id = jl.log_id
+		WHERE jl.job_id = ? AND l.id > ?
+		ORDER BY l.id LIMIT ?`, jobID, after, limit+1)
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("read recon logs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out, err := scanReconLogs(rows)
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("read recon logs: %w", err)
+	}
+	more := len(out) > limit
+	if more {
+		out = out[:limit]
+	}
+	var total int
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_job_logs WHERE job_id = ?`, jobID).Scan(&total); err != nil {
+		return nil, 0, false, fmt.Errorf("count recon logs: %w", err)
+	}
+	return out, total, more, nil
+}
+
+// ReconLogTail returns a job's newest terminal lines in oldest-first order,
+// at most limit of them, plus the job's total stored line count.
+func (s *Store) ReconLogTail(ctx context.Context, jobID int64, limit int) ([]ReconLog, int, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := s.db.R.QueryContext(ctx, `
+		SELECT l.id, l.created_at, l.source, l.kind, l.text
+		FROM recon_job_logs jl JOIN recon_logs l ON l.id = jl.log_id
+		WHERE jl.job_id = ?
+		ORDER BY l.id DESC LIMIT ?`, jobID, limit)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read recon log tail: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out, err := scanReconLogs(rows)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read recon log tail: %w", err)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	var total int
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_job_logs WHERE job_id = ?`, jobID).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count recon logs: %w", err)
+	}
+	return out, total, nil
 }
 
 // ReconResults returns a page of one run's subdomains, matching q, and the

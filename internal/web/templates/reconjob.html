@@ -31,6 +31,32 @@
   </div>
 </section>
 
+<section class="panel recon-terminal" id="terminal" data-recon-terminal data-recon-job-log="{{.Job.ID}}" data-recon-job-status="{{.Job.Status}}" data-recon-log-live="{{if or (eq .Job.Status "queued") (eq .Job.Status "running") (eq .Job.Status "paused")}}1{{else}}0{{end}}">
+  <div class="panel-head">
+    <h2>Terminal</h2>
+    <span class="recon-term-total" data-term-total>{{num .LogTotal}} {{plural .LogTotal "line" "lines"}}</span>
+    <span class="recon-term-status recon-term-{{.Job.Status}}" data-term-status><span class="recon-term-dot" aria-hidden="true"></span><span data-term-status-label>{{if eq .Job.Status "running"}}Live{{else if eq .Job.Status "queued"}}Waiting{{else if eq .Job.Status "paused"}}Paused{{else if eq .Job.Status "done"}}Finished{{else if eq .Job.Status "failed"}}Failed{{else}}Stopped{{end}}</span></span>
+  </div>
+  <div class="recon-term-bar">
+    <div class="recon-filters recon-term-filters" role="group" aria-label="Filter terminal output by source">
+      <button type="button" class="fchip on" data-term-filter="all" aria-pressed="true">All</button>
+      <button type="button" class="fchip" data-term-filter="worker" aria-pressed="false">Worker</button>
+      <button type="button" class="fchip" data-term-filter="subfinder" aria-pressed="false">subfinder</button>
+      <button type="button" class="fchip" data-term-filter="httpx" aria-pressed="false">httpx</button>
+    </div>
+    <span class="grow"></span>
+    <label class="check recon-term-follow" title="Scroll to the newest terminal output as it arrives"><input type="checkbox" data-term-autoscroll checked> Follow</label>
+    <button type="button" class="button secondary small" data-term-copy title="Copy the stored terminal lines loaded here"><svg class="i"><use href="#i-copy"/></svg><span data-term-copy-label>Copy</span></button>
+    <button type="button" class="button secondary small" data-term-clear title="Clear this view; new output still streams in, and Refresh brings the stored lines back"><svg class="i"><use href="#i-ban"/></svg>Clear</button>
+    <button type="button" class="button secondary small" data-term-refresh title="Reload the stored terminal output"><svg class="i"><use href="#i-refresh"/></svg>Refresh</button>
+    <a class="button secondary small" href="{{.LogDownloadURL}}" download title="Download every stored terminal line as a text file"><svg class="i"><use href="#i-download"/></svg>Download</a>
+  </div>
+  <div class="recon-term-scroll" data-term-scroll tabindex="0" role="log" aria-label="Recon terminal output" aria-live="polite" aria-relevant="additions">
+    <div class="recon-term-lines" data-term-lines>{{range .Logs}}<div class="term-line term-{{.Source}} term-kind-{{.Kind}}" data-log-id="{{.ID}}" data-log-at="{{iso .At}}" data-log-source="{{.Source}}" data-log-kind="{{.Kind}}"><span class="term-time" title="{{datetime .At}}">{{clock .At}}</span><span class="term-source">{{.Source}}</span>{{if eq .Kind "command"}}<span class="term-prompt" aria-hidden="true">$</span>{{end}}<span class="term-text">{{.Text}}</span></div>{{end}}</div>
+    <div class="recon-term-empty" data-term-empty{{if .Logs}} hidden{{end}}>{{if eq .Job.Status "queued"}}Waiting for a worker to start this run. Its commands and live output appear here as it works.{{else}}No terminal output yet. The worker streams the exact subfinder and httpx commands and their verbose output here while it runs.{{end}}</div>
+  </div>
+</section>
+
 <section class="panel recon-output" id="results"{{if or (eq .Job.Status "queued") (eq .Job.Status "running") (eq .Job.Status "paused")}} data-recon-live="{{.Job.ID}}"{{end}} data-recon-output="{{.Job.ID}}" data-recon-start="{{if or .ProbeQuery .RespQuery}}probe{{else}}subdomains{{end}}">
   <div class="panel-head"><h2>Results</h2>
     <div class="recon-tabs" role="tablist" aria-label="Results view">

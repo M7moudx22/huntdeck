@@ -44,8 +44,10 @@ copy adds yours.
   read what it found on the program's page or all programs at once on
   Results: each host's status, title, technologies and address, its
   screenshot on hover and the response httpx stored on click, plus raw
-  plain-text lists (`/api/v1/results` and `/api/v1/results_httprobe`); the
-  files stay on your disk too. [How](docs/recon.md).
+  plain-text lists (`/api/v1/results` and `/api/v1/results_httprobe`); each
+  run's page has a live terminal with the exact commands and verbose output
+  from subfinder and httpx, and the files stay on your disk too.
+  [How](docs/recon.md).
 - **Your reports and your numbers.** Your own reports on HackerOne, Bugcrowd
   and Intigriti, read with the logins HuntDeck already has (titles, states,
   severities, dates and bounties; never write-ups or comments), plus any you

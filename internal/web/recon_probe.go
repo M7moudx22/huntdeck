@@ -47,6 +47,9 @@ type reconJobData struct {
 	ProbeAll         bool // show every host at once instead of 100 per page
 	ProgramFound     int
 	DownloadURL      string
+	Logs             []store.ReconLog
+	LogTotal         int
+	LogDownloadURL   string
 	ProgramScoped    bool
 	probePath        string
 	probeQuery       neturl.Values

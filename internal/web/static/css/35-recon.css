@@ -191,3 +191,57 @@ dialog.probe-response::backdrop { background: rgb(0 0 0 / 0.45); }
 .recon-probes .probe-visit:hover { opacity: 1; }
 .recon-probes .probe-visit .i { width: 12px; height: 12px; }
 .probe-response-head { flex-wrap: wrap; }
+
+/* The interactive terminal on a run's page: the worker's progress, exact
+   subfinder/httpx commands and live verbose stderr, streamed as it works. */
+.recon-term-total { margin-left: auto; color: var(--muted); font-size: 12px;
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.recon-term-status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted);
+  font: 650 11px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
+.recon-term-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 18%, transparent); }
+.recon-term-running, .recon-term-done { color: var(--good); }
+.recon-term-queued { color: var(--info); }
+.recon-term-paused { color: var(--warn); }
+.recon-term-failed { color: var(--bad); }
+.recon-term-canceled { color: var(--muted); }
+.recon-term-status.recon-term-disconnected { color: var(--warn); }
+@media (prefers-reduced-motion: no-preference) {
+  .recon-term-running .recon-term-dot { animation: recon-pulse 1.4s ease-in-out infinite; }
+}
+.recon-term-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 16px;
+  border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.recon-term-bar .grow { flex: 1; }
+.recon-term-filters .fchip { text-transform: none; }
+.recon-term-follow { height: 28px; padding: 0 9px; font-size: 12px; }
+.recon-term-bar .button { display: inline-flex; align-items: center; gap: 5px; }
+.recon-term-bar .button .i { width: 13px; height: 13px; }
+.recon-term-bar .button.copied { border-color: var(--good); color: var(--good); }
+.recon-term-scroll { max-height: min(58vh, 560px); min-height: 190px; overflow: auto; padding: 10px 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 86%, var(--bg)), var(--surface-2));
+  color: var(--text-2); font: 12px/1.55 var(--mono); tab-size: 2; outline-offset: -2px; }
+.recon-term-scroll:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.term-line { display: flex; align-items: flex-start; gap: 8px; padding: 1px 14px; }
+.term-line:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.term-line.term-hidden { display: none; }
+.term-time { flex: none; width: 63px; text-align: right; color: var(--faint); font-size: 11.5px;
+  font-variant-numeric: tabular-nums; user-select: none; }
+.term-source { flex: none; width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted); font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+  padding-top: 1px; }
+.term-subfinder .term-source { color: var(--info); }
+.term-httpx .term-source { color: var(--good); }
+.term-worker .term-source { color: var(--muted); }
+.term-prompt { flex: none; color: var(--accent); font-weight: 700; user-select: none; }
+.term-text { min-width: 0; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.term-kind-command { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.term-kind-command .term-text { color: var(--accent); font-weight: 600; }
+.term-worker .term-text { color: var(--muted); }
+.recon-term-empty { padding: 12px 16px; color: var(--muted); font: 12.5px/1.5 var(--sans); }
+.recon-term-empty[hidden] { display: none; }
+@media (max-width: 700px) {
+  .recon-term-bar { padding: 10px 12px; }
+  .term-line { gap: 6px; padding: 1px 10px; }
+  .term-time { width: 56px; font-size: 10.5px; }
+  .term-source { width: 62px; font-size: 9.5px; }
+}

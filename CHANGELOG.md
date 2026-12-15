@@ -7,6 +7,22 @@ version.
 
 ## Unreleased
 
+- Every recon job page now has an interactive **Terminal** panel that streams
+  the worker's progress, the exact shell-quoted commands it runs for
+  `subfinder` and `httpx`, and their live verbose stderr while the job works;
+  a batch's shared subfinder/httpx output appears on every job in the batch.
+  The worker turns on `-v -nc` for those runs (without `-silent`, which they
+  reject in verbose mode) and strips ANSI colour/control characters before
+  reporting lines. Lines are stored in the new `recon_logs` and
+  `recon_job_logs` tables (migration 0074), newest 5,000 per job, shared once
+  per batch, removed when their jobs are reset or pruned, and never included
+  in seeds. The panel filters by source, follows new output, copies, clears,
+  refreshes and downloads the stored lines, pauses polling on hidden tabs and
+  stops once the job finishes, while older lines load server-side. The worker
+  API gains `POST /api/v1/recon/logs` and `GET /api/v1/recon/jobs/{id}/logs`
+  with cursor paging (`after`, `limit`, `has_more`, `next`), plus
+  `GET /recon/{id}/logs.txt` for a plain-text download; a read-only copy
+  serves none of it.
 - The Recon page can pause runs without canceling them: **Pause all** holds
   every queued and running job and stops the worker's current work, each
   queued or running job has a pause button (on the Recon page, a program's

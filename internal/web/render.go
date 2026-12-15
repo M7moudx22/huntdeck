@@ -183,6 +183,8 @@ func timeFuncs(zone func() *time.Location) template.FuncMap {
 	return template.FuncMap{
 		"date":     func(t time.Time) string { return fmtTime(t, zone(), "2006-01-02") },
 		"datetime": func(t time.Time) string { return fmtTime(t, zone(), "2006-01-02 15:04 MST") },
+		// clock shows just the time of day, for terminal lines.
+		"clock": func(t time.Time) string { return fmtTime(t, zone(), "15:04:05") },
 		// iso is a time for scripts (data-at): UTC, RFC 3339.
 		"iso": func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 		"datePtr": func(t *time.Time) string {

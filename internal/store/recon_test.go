@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -1046,5 +1047,198 @@ func TestReconPausedIsActiveAndKept(t *testing.T) {
 	}
 	if active, err := s.ActiveReconPrograms(ctx); err != nil || active[pid] {
 		t.Errorf("active programs after cancel = %v, %v; want false", active, err)
+	}
+}
+
+// A worker's terminal lines are stored once and linked to every job that
+// showed them (a batch shares its subfinder/httpx lines), can be read after a
+// cursor or as a tail, trim from the oldest end, and disappear with their
+// jobs and on reset.
+func TestReconLogsLifecycle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	s := newTestStore(t, func() time.Time { return now })
+	var pid int64
+	if err := s.Write(ctx, func(tx *Tx) error {
+		var err error
+		pid, err = tx.UpsertProgram(ctx, "fake", platform.Program{
+			Handle: "acme", Name: "Acme", URL: "https://acme.example/", State: "open"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(target string) int64 {
+		t.Helper()
+		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconTargetJob,
+			Target: target, TargetKind: "wildcard", Targets: []string{target}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a, b := mk("a.acme.example"), mk("b.acme.example")
+	at := now.Add(90 * time.Second)
+	stored, err := s.AppendReconLogs(ctx, []ReconLogEntry{
+		{At: at, Source: "worker", Kind: "log", Text: "batch start", JobIDs: []int64{a, b, a, -3}},
+		{Source: "subfinder", Kind: "command", Text: "subfinder -v -nc -d acme.example", JobIDs: []int64{a, b, 99999}},
+		{Source: "httpx", Kind: "stderr", Text: "[DBG] GET https://api.acme.example", JobIDs: []int64{b}},
+		{Source: "worker", Kind: "log", Text: "nobody's line", JobIDs: []int64{99999}},
+	})
+	if err != nil || stored != 3 {
+		t.Fatalf("append = %d, %v; want 3", stored, err)
+	}
+	var logRows, linkRows int
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_logs`).Scan(&logRows); err != nil || logRows != 3 {
+		t.Errorf("log rows = %d, %v; want 3", logRows, err)
+	}
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_job_logs`).Scan(&linkRows); err != nil || linkRows != 5 {
+		t.Errorf("job log links = %d, %v; want 5", linkRows, err)
+	}
+
+	first, total, more, err := s.ReconLogs(ctx, a, 0, 1)
+	if err != nil || total != 2 || !more || len(first) != 1 || first[0].Text != "batch start" ||
+		!first[0].At.Equal(at) || first[0].Source != "worker" || first[0].Kind != "log" {
+		t.Fatalf("first page = %+v (%d, %v, %v), want batch start and more", first, total, more, err)
+	}
+	rest, total, more, err := s.ReconLogs(ctx, a, first[0].ID, 10)
+	if err != nil || total != 2 || more || len(rest) != 1 || rest[0].Text != "subfinder -v -nc -d acme.example" {
+		t.Fatalf("after page = %+v (%d, %v, %v)", rest, total, more, err)
+	}
+	bLogs, total, more, err := s.ReconLogs(ctx, b, 0, 10)
+	if err != nil || total != 3 || more || len(bLogs) != 3 {
+		t.Fatalf("batch job logs = %+v (%d, %v, %v); want 3", bLogs, total, more, err)
+	}
+	if bLogs[0].ID != first[0].ID || bLogs[1].ID != rest[0].ID ||
+		bLogs[2].Text != "[DBG] GET https://api.acme.example" {
+		t.Errorf("batch shared logs = %+v", bLogs)
+	}
+
+	tail, total, err := s.ReconLogTail(ctx, a, 1)
+	if err != nil || total != 2 || len(tail) != 1 || tail[0].ID != rest[0].ID {
+		t.Errorf("tail = %+v (%d, %v); want newest command", tail, total, err)
+	}
+	all, total, err := s.ReconLogTail(ctx, a, 10)
+	if err != nil || total != 2 || len(all) != 2 || all[0].ID != first[0].ID || all[1].ID != rest[0].ID {
+		t.Errorf("tail in order = %+v (%d, %v)", all, total, err)
+	}
+
+	// Trimming a job's oldest links leaves a shared line for the other job.
+	if n, err := s.TrimReconLogs(ctx, a, 1); err != nil || n != 1 {
+		t.Fatalf("trim one = %d, %v; want 1", n, err)
+	}
+	if _, total, _, err := s.ReconLogs(ctx, a, 0, 10); err != nil || total != 1 {
+		t.Errorf("a after trim = %d, %v; want 1", total, err)
+	}
+	if _, total, _, err := s.ReconLogs(ctx, b, 0, 10); err != nil || total != 3 {
+		t.Errorf("b after trimming a = %d, %v; want 3", total, err)
+	}
+	// Removing every link for b drops b's own line (now orphaned) but keeps
+	// the shared command linked to a.
+	if n, err := s.TrimReconLogs(ctx, b, 0); err != nil || n != 3 {
+		t.Fatalf("trim all b = %d, %v; want 3", n, err)
+	}
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_logs`).Scan(&logRows); err != nil || logRows != 1 {
+		t.Errorf("log rows after trimming b = %d, %v; want shared command only", logRows, err)
+	}
+	if n, err := s.TrimReconLogs(ctx, a, 0); err != nil || n != 1 {
+		t.Fatalf("trim all a = %d, %v; want 1", n, err)
+	}
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_logs`).Scan(&logRows); err != nil || logRows != 0 {
+		t.Errorf("log rows after trimming all = %d, %v; want 0", logRows, err)
+	}
+
+	// Reset removes logs and links with the jobs.
+	if _, err := s.AppendReconLogs(ctx, []ReconLogEntry{
+		{Source: "worker", Kind: "log", Text: "before reset", JobIDs: []int64{a, b}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ResetRecon(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_logs`).Scan(&logRows); err != nil || logRows != 0 {
+		t.Errorf("log rows after reset = %d, %v; want 0", logRows, err)
+	}
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_job_logs`).Scan(&linkRows); err != nil || linkRows != 0 {
+		t.Errorf("job log links after reset = %d, %v; want 0", linkRows, err)
+	}
+}
+
+// Each job keeps only its newest ReconLogMaxPerJob terminal lines, and
+// pruning an old run removes the lines only it linked to.
+func TestReconLogCapAndPrune(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	s := newTestStore(t, func() time.Time { return now })
+	var pid int64
+	if err := s.Write(ctx, func(tx *Tx) error {
+		var err error
+		pid, err = tx.UpsertProgram(ctx, "fake", platform.Program{
+			Handle: "acme", Name: "Acme", URL: "https://acme.example/", State: "open"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func() int64 {
+		t.Helper()
+		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconProgramJob, Targets: []string{"acme.example"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	done := func(id int64) {
+		t.Helper()
+		if job, err := s.ClaimReconJob(ctx, "wsl"); err != nil || job == nil || job.ID != id {
+			t.Fatalf("claim %d = %+v, %v", id, job, err)
+		}
+		if _, err := s.CompleteReconJob(ctx, id, "wsl", "", "", "", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := mk()
+	done(old)
+	kept := mk()
+	done(kept)
+	if _, err := s.AppendReconLogs(ctx, []ReconLogEntry{
+		{Source: "worker", Kind: "log", Text: "old job line", JobIDs: []int64{old}},
+		{Source: "worker", Kind: "log", Text: "shared line", JobIDs: []int64{old, kept}},
+		{Source: "worker", Kind: "log", Text: "kept job line", JobIDs: []int64{kept}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PruneReconJobs(ctx, pid, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, total, _, err := s.ReconLogs(ctx, old, 0, 10); err != nil || total != 0 {
+		t.Errorf("pruned job logs = %d, %v; want 0", total, err)
+	}
+	logs, total, _, err := s.ReconLogs(ctx, kept, 0, 10)
+	if err != nil || total != 2 || len(logs) != 2 || logs[0].Text != "shared line" || logs[1].Text != "kept job line" {
+		t.Errorf("kept job logs = %+v (%d, %v); want shared and its own line", logs, total, err)
+	}
+	var orphanRows int
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_logs WHERE text = 'old job line'`).Scan(&orphanRows); err != nil || orphanRows != 0 {
+		t.Errorf("pruned job's own log rows = %d, %v; want 0", orphanRows, err)
+	}
+
+	// More lines than the per-job cap: the oldest links are trimmed and their
+	// now-unlinked rows removed.
+	many := mk()
+	entries := make([]ReconLogEntry, 0, ReconLogMaxPerJob+2)
+	for i := range ReconLogMaxPerJob + 2 {
+		entries = append(entries, ReconLogEntry{Source: "worker", Kind: "log", Text: "line " + strconv.Itoa(i), JobIDs: []int64{many}})
+	}
+	if n, err := s.AppendReconLogs(ctx, entries); err != nil || n != len(entries) {
+		t.Fatalf("append cap batch = %d, %v; want %d", n, err, len(entries))
+	}
+	first, total, _, err := s.ReconLogs(ctx, many, 0, 1)
+	if err != nil || total != ReconLogMaxPerJob || len(first) != 1 || first[0].Text != "line 2" {
+		t.Fatalf("after cap = first %+v, total %d, %v; want line 2 and %d", first, total, err, ReconLogMaxPerJob)
+	}
+	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM recon_logs WHERE text IN ('line 0', 'line 1')`).Scan(&orphanRows); err != nil || orphanRows != 0 {
+		t.Errorf("trimmed rows = %d, %v; want 0", orphanRows, err)
 	}
 }

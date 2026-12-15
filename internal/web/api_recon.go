@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/mdpsec/huntdeck/internal/recon"
@@ -24,7 +26,17 @@ const (
 	// the whole probe without silently dropping the tail.
 	reconUploadBytes = 256 << 20
 	reconErrorBytes  = 4 << 10
+
+	reconLogUploadBytes = 2 << 20 // one worker batch of terminal lines
+	reconLogMaxEntries  = 1000
+	reconLogMaxText     = 4096
+	reconLogMaxJobIDs   = 1000
+	reconLogPageDefault = 500
+	reconLogPageMax     = 1000
 )
+
+var reconLogSources = []string{"worker", "subfinder", "httpx"}
+var reconLogKinds = []string{"log", "command", "stdout", "stderr"}
 
 type apiReconCreateJSON struct {
 	Program   string   `json:"program"` // platform/handle
@@ -96,6 +108,22 @@ type apiReconReleaseJSON struct {
 	IDs    []int64 `json:"ids"`
 }
 
+// apiReconLogAppendEntry is one terminal line a worker reports. JobIDs names
+// every job that should show it: a batch's shared subfinder/httpx run reports
+// all of its job ids, while a job's own log reports just that job.
+type apiReconLogAppendEntry struct {
+	At     time.Time `json:"at,omitempty"`
+	Source string    `json:"source"` // worker, subfinder or httpx
+	Kind   string    `json:"kind"`   // log, command, stdout or stderr
+	Text   string    `json:"text"`
+	JobIDs []int64   `json:"job_ids"`
+}
+
+type apiReconLogAppendJSON struct {
+	Worker  string                   `json:"worker"`
+	Entries []apiReconLogAppendEntry `json:"entries"`
+}
+
 func reconJobJSON(j store.ReconJob) apiReconJob {
 	patterns := make([]apiReconPattern, 0, len(j.Patterns))
 	for _, p := range j.Patterns {
@@ -161,6 +189,43 @@ func probeCut(s string, n int) string {
 		s = s[:len(s)-1]
 	}
 	return s
+}
+
+// cleanReconLogText makes a reported line safe to keep: valid UTF-8, no
+// control characters that would garble a terminal, no embedded newlines (one
+// entry is one line), and bounded in bytes without cutting a UTF-8 sequence.
+func cleanReconLogText(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		maxBytes = reconLogMaxText
+	}
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	runes := []rune(s)
+	var b strings.Builder
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		// Drop ANSI CSI escape sequences (colours, cursor moves): subfinder
+		// and httpx can still colour their banners with -nc.
+		if r == 0x1b && i+1 < len(runes) && runes[i+1] == '[' {
+			i += 2
+			for i < len(runes) && (runes[i] < 0x40 || runes[i] > 0x7e) {
+				i++
+			}
+			continue
+		}
+		if r == '\n' || r == '\r' {
+			r = ' '
+		}
+		if r == '\t' {
+			// Tabs keep their alignment in the terminal.
+		} else if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			continue
+		}
+		if b.Len()+utf8.RuneLen(r) > maxBytes {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func (s *server) reconAPI(w http.ResponseWriter) bool {
@@ -461,6 +526,109 @@ func (s *server) apiReconWorkers(w http.ResponseWriter, r *http.Request) {
 	out := apiReconWorkerListJSON{Online: online, Workers: []apiReconWorker{}}
 	for _, wrk := range workers {
 		out.Workers = append(out.Workers, reconWorkerJSON(wrk.ReconWorker))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// apiReconLogs stores a worker's batch of terminal lines for its jobs.
+func (s *server) apiReconLogs(w http.ResponseWriter, r *http.Request) {
+	if !s.reconAPI(w) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, reconLogUploadBytes)
+	var in apiReconLogAppendJSON
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || strings.TrimSpace(in.Worker) == "" {
+		writeJSONError(w, http.StatusBadRequest, "The body must be JSON with worker and entries.")
+		return
+	}
+	if len(in.Worker) > 1024 {
+		writeJSONError(w, http.StatusBadRequest, "The worker name is too long.")
+		return
+	}
+	if len(in.Entries) > reconLogMaxEntries {
+		writeJSONError(w, http.StatusBadRequest, "Too many terminal lines in one request.")
+		return
+	}
+	entries := make([]store.ReconLogEntry, 0, len(in.Entries))
+	for _, e := range in.Entries {
+		source, kind := e.Source, e.Kind
+		if source == "" {
+			source = "worker"
+		}
+		if kind == "" {
+			kind = "log"
+		}
+		if !slices.Contains(reconLogSources, source) {
+			writeJSONError(w, http.StatusBadRequest, "A terminal line's source must be worker, subfinder or httpx.")
+			return
+		}
+		if !slices.Contains(reconLogKinds, kind) {
+			writeJSONError(w, http.StatusBadRequest, "A terminal line's kind must be log, command, stdout or stderr.")
+			return
+		}
+		if len(e.JobIDs) == 0 || len(e.JobIDs) > reconLogMaxJobIDs {
+			writeJSONError(w, http.StatusBadRequest, "A terminal line needs 1 to 1000 job_ids.")
+			return
+		}
+		for _, id := range e.JobIDs {
+			if id <= 0 {
+				writeJSONError(w, http.StatusBadRequest, "job_ids must be positive.")
+				return
+			}
+		}
+		text := cleanReconLogText(e.Text, reconLogMaxText)
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		entries = append(entries, store.ReconLogEntry{At: e.At, Source: source, Kind: kind, Text: text, JobIDs: e.JobIDs})
+	}
+	n, err := s.Store.AppendReconLogs(r.Context(), entries)
+	if err != nil {
+		s.apiServerError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiReconLogsStoredJSON{Stored: n})
+}
+
+// apiReconJobLogs reads a job's terminal lines after a cursor, oldest first.
+func (s *server) apiReconJobLogs(w http.ResponseWriter, r *http.Request) {
+	if !s.reconAPI(w) {
+		return
+	}
+	id, ok := parseID(r.PathValue("id"))
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "No such recon job.")
+		return
+	}
+	if _, err := s.Store.ReconJob(r.Context(), id); errors.Is(err, store.ErrNotFound) {
+		writeJSONError(w, http.StatusNotFound, "No such recon job.")
+		return
+	} else if err != nil {
+		s.apiServerError(w, r, err)
+		return
+	}
+	q := r.URL.Query()
+	after := int64(0)
+	if raw := strings.TrimSpace(q.Get("after")); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v < 0 {
+			writeJSONError(w, http.StatusBadRequest, "after must be a non-negative terminal line id.")
+			return
+		}
+		after = v
+	}
+	limit := clampInt(q.Get("limit"), reconLogPageDefault, 1, reconLogPageMax)
+	logs, total, more, err := s.Store.ReconLogs(r.Context(), id, after, limit)
+	if err != nil {
+		s.apiServerError(w, r, err)
+		return
+	}
+	out := apiReconLogListJSON{JobID: id, Logs: make([]apiReconLog, 0, len(logs)), Total: total, HasMore: more, Next: after}
+	for _, l := range logs {
+		out.Logs = append(out.Logs, apiReconLog{ID: l.ID, At: l.At, Source: l.Source, Kind: l.Kind, Text: l.Text})
+	}
+	if len(logs) > 0 {
+		out.Next = logs[len(logs)-1].ID
 	}
 	writeJSON(w, http.StatusOK, out)
 }

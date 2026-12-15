@@ -132,6 +132,31 @@ type apiReconWorker struct {
 	LastSeenAt time.Time `json:"last_seen_at"`
 }
 
+// apiReconLog is one line of a run's terminal: the worker's progress, an
+// exact command from subfinder or httpx, or their live stderr output.
+type apiReconLog struct {
+	ID     int64     `json:"id"`
+	At     time.Time `json:"at"`
+	Source string    `json:"source"` // worker, subfinder or httpx
+	Kind   string    `json:"kind"`   // log, command, stdout or stderr
+	Text   string    `json:"text"`
+}
+
+// apiReconLogListJSON is a cursor page of one run's terminal lines.
+type apiReconLogListJSON struct {
+	JobID   int64         `json:"job_id"`
+	Logs    []apiReconLog `json:"logs"`
+	Total   int           `json:"total"`
+	HasMore bool          `json:"has_more"`
+	Next    int64         `json:"next"` // last log id in this page, for after=
+}
+
+// apiReconLogsStoredJSON is how many of a worker's reported lines were
+// linked to jobs that still exist.
+type apiReconLogsStoredJSON struct {
+	Stored int `json:"stored"`
+}
+
 type apiProgramListJSON struct {
 	Total    int              `json:"total"`
 	Programs []apiProgramItem `json:"programs"`

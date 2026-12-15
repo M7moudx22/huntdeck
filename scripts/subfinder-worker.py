@@ -79,6 +79,7 @@ import concurrent.futures
 import ipaddress
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
@@ -90,6 +91,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -176,10 +178,13 @@ CIDR_HOSTS = max(0, int(os.environ.get("HUNTDECK_RECON_CIDR_HOSTS", "65536")))
 # addresses of a large range say nothing (they're mostly the network's own
 # reserved space), so probing them would be noise, not coverage.
 IPV6_MAX_ADDRESSES = 4096
-VERSION = "12"
+VERSION = "13"
 MAX_RESULTS = 1000000
 MAX_PROBE_LINES = 200000
 HEARTBEAT_EVERY = 10  # seconds while a run is going; also how soon a stop reaches it
+LOG_MAX_TEXT = 2000  # characters kept per terminal line
+LOG_BATCH_LINES = 100  # lines posted to HuntDeck in one request
+LOG_QUEUE_SIZE = 20000  # bound on lines waiting for the log sink
 
 _stop = False      # the process is ending (a signal)
 _pause = False     # the queue is stopped: finish this request, then wait
@@ -205,8 +210,223 @@ def job_paused(job_ids):
     return any(job_id in paused for job_id in job_ids)
 
 
-def log(msg):
+def job_log_ids(job):
+    """The jobs a terminal line belongs to. A batch's shared subfinder/httpx
+    run carries _log_job_ids so its output appears on every job's page."""
+    if isinstance(job, dict):
+        ids = job.get("_log_job_ids")
+        if isinstance(ids, (list, tuple, set)) and ids:
+            return [int(i) for i in ids if int(i) > 0]
+        jid = job.get("id")
+        return [int(jid)] if jid is not None and int(jid) > 0 else []
+    if isinstance(job, (list, tuple, set)):
+        return [int(i) for i in job if int(i) > 0]
+    if isinstance(job, int):
+        return [job] if job > 0 else []
+    return []
+
+
+def clean_log_text(text):
+    """One terminal line: no ANSI colours, control characters or newlines,
+    bounded in length."""
+    text = str(text)
+    out = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        # Drop ANSI CSI escape sequences: subfinder and httpx can still
+        # colour their banners with -nc.
+        if ch == "\x1b" and i + 1 < len(text) and text[i + 1] == "[":
+            i += 2
+            while i < len(text) and not ("@" <= text[i] <= "~"):
+                i += 1
+            i += 1
+            continue
+        code = ord(ch)
+        if ch in "\r\n":
+            ch = " "
+        elif ch == "\t":
+            pass
+        elif code < 0x20 or code == 0x7f or (0x80 <= code < 0xa0):
+            i += 1
+            continue
+        out.append(ch)
+        if len(out) >= LOG_MAX_TEXT + 1:
+            break
+        i += 1
+    s = "".join(out)
+    if len(s) > LOG_MAX_TEXT:
+        s = s[:LOG_MAX_TEXT - 1] + "…"
+    return s if s.strip() else ""
+
+
+def utc_stamp():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+_log_queue = queue.Queue(maxsize=LOG_QUEUE_SIZE)
+_log_started = False
+_log_start_lock = threading.Lock()
+
+
+def start_log_sink():
+    """Start the background thread that posts queued terminal lines."""
+    global _log_started
+    with _log_start_lock:
+        if _log_started:
+            return
+        _log_started = True
+        threading.Thread(target=log_sink_loop, name="huntdeck-log-sink", daemon=True).start()
+
+
+def post_log_batch(batch):
+    """Send one batch of terminal lines as the worker; never recurse through
+    api()/log() here, so an unreachable HuntDeck can't wedge the sink."""
+    body = {"worker": NAME, "entries": batch}
+    data = json.dumps(body).encode()
+    req = urllib.request.Request(
+        URL + "/api/v1/recon/logs",
+        data=data,
+        headers={"Accept": "application/json", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as res:
+            res.read()
+    except Exception:
+        pass
+
+
+def log_sink_loop():
+    while True:
+        try:
+            first = _log_queue.get(timeout=0.5)
+        except queue.Empty:
+            continue
+        batch = [first]
+        try:
+            while len(batch) < LOG_BATCH_LINES:
+                try:
+                    batch.append(_log_queue.get_nowait())
+                except queue.Empty:
+                    break
+            post_log_batch(batch)
+        finally:
+            for _ in batch:
+                try:
+                    _log_queue.task_done()
+                except ValueError:
+                    pass
+
+
+def flush_logs(timeout=10.0):
+    """Wait until queued terminal lines have been posted (bounded so an
+    unreachable server can't hold up completion or shutdown)."""
+    if not _log_started:
+        return
+    deadline = time.monotonic() + timeout
+    while _log_queue.unfinished_tasks and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
+def emit_job_log(job_ids, source, kind, text):
+    """Queue one terminal line for the given job ids."""
+    ids = list(dict.fromkeys(i for i in job_log_ids(job_ids) if i > 0))
+    if not ids:
+        return
+    text = clean_log_text(text)
+    if not text:
+        return
+    start_log_sink()
+    entry = {"at": utc_stamp(), "source": source, "kind": kind, "text": text, "job_ids": ids}
+    try:
+        _log_queue.put_nowait(entry)
+    except queue.Full:
+        # Keep the run moving if the dashboard is unreachable and the queue
+        # is full: drop the oldest waiting line rather than blocking recon.
+        try:
+            _log_queue.get_nowait()
+            _log_queue.task_done()
+        except (queue.Empty, ValueError):
+            pass
+        try:
+            _log_queue.put_nowait(entry)
+        except queue.Full:
+            pass
+
+
+def emit_command(job, source, cmd):
+    """Report the exact command line a subprocess is about to run."""
+    ids = job_log_ids(job)
+    if not ids:
+        return
+    try:
+        text = shlex.join([str(c) for c in cmd])
+    except (TypeError, ValueError):
+        text = " ".join(str(c) for c in cmd)
+    emit_job_log(ids, source, "command", text)
+
+
+def log(msg, job=None, job_ids=None, source="worker", kind="log"):
     print(f"[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] {msg}", flush=True)
+    ids = job_log_ids(job) if job is not None else job_log_ids(job_ids or [])
+    if ids:
+        emit_job_log(ids, source, kind, msg)
+
+
+def verbose_cli_args(args):
+    """Turn on live verbose output without combining -v with -silent, which
+    both tools reject. Color is turned off so escape codes stay out of the
+    dashboard terminal. Screenshot runs keep their own -silent args."""
+    out = []
+    for a in args:
+        if a in ("-silent", "--silent", "-v", "--verbose", "-nc", "-no-color"):
+            continue
+        out.append(a)
+    out.extend(["-v", "-nc"])
+    return out
+
+
+def start_logged_process(cmd, job, source, cwd=None):
+    """Report a command and start it with stderr read live line by line,
+    sending every line to the job's terminal. Returns (proc, reader thread,
+    recent stderr lines); stdout stays discarded because subfinder writes its
+    results with -o and httpx with -o/-oa files."""
+    emit_command(job, source, cmd)
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        bufsize=1,
+        cwd=str(cwd) if cwd is not None else None,
+    )
+    recent = deque(maxlen=200)
+    ids = job_log_ids(job)
+
+    def read_stderr():
+        try:
+            if proc.stderr is None:
+                return
+            for raw in proc.stderr:
+                line = raw.rstrip("\r\n")
+                if not line:
+                    continue
+                recent.append(line)
+                if ids:
+                    emit_job_log(ids, source, "stderr", line)
+        except Exception:
+            pass
+        finally:
+            try:
+                proc.stderr.close()
+            except Exception:
+                pass
+
+    reader = threading.Thread(target=read_stderr, name=f"huntdeck-{source}-stderr", daemon=True)
+    reader.start()
+    return proc, reader, recent
 
 
 def api(method, path, body=None, timeout=30):
@@ -265,7 +485,7 @@ def heartbeat(current_job=None, force=False, restarted=False, purged=None):
         paused = resp.get("paused_jobs") or []
         paused_jobs = {int(j) for j in paused if isinstance(j, int) or (isinstance(j, str) and j.isdigit())}
         for job_id in sorted(paused_jobs - _paused_jobs):
-            log(f"job #{job_id} paused: ending the work on it")
+            log(f"job #{job_id} paused: ending the work on it", job_ids=[job_id])
         _paused_jobs = paused_jobs
         if stop and not _pause:
             log("queue stopped: pausing after the current request")
@@ -365,22 +585,22 @@ def cidr_hosts(job):
         if len(out) >= CIDR_HOSTS:
             log(f"job #{job['id']}: not expanding more IP ranges: "
                 f"{CIDR_HOSTS} addresses is this job's limit "
-                f"(HUNTDECK_RECON_CIDR_HOSTS)")
+                f"(HUNTDECK_RECON_CIDR_HOSTS)", job=job)
             break
         try:
             net = ipaddress.ip_network(str(raw).strip(), strict=False)
         except ValueError:
-            log(f"job #{job['id']}: skipping IP range {raw!r}: not a range")
+            log(f"job #{job['id']}: skipping IP range {raw!r}: not a range", job=job)
             continue
         if net.version == 6 and net.num_addresses > IPV6_MAX_ADDRESSES:
             log(f"job #{job['id']}: skipping IPv6 range {raw} "
-                f"({net.num_addresses} addresses; more than {IPV6_MAX_ADDRESSES})")
+                f"({net.num_addresses} addresses; more than {IPV6_MAX_ADDRESSES})", job=job)
             continue
         addrs = net.hosts() if net.num_addresses > 2 else net
         for addr in addrs:
             if len(out) >= CIDR_HOSTS:
                 log(f"job #{job['id']}: stopping {raw} at {CIDR_HOSTS} "
-                    f"addresses for this job (HUNTDECK_RECON_CIDR_HOSTS)")
+                    f"addresses for this job (HUNTDECK_RECON_CIDR_HOSTS)", job=job)
                 break
             out.append(str(addr))
     return out
@@ -556,7 +776,7 @@ def run_subfinder(job, out_path, targets, stop):
     to the run's file so no completed work is thrown away."""
     chunk = SUBFINDER_CHUNK
     if chunk <= 0 or len(targets) <= chunk:
-        log(f"job #{job['id']}: {len(targets)} target(s), saving {out_path}")
+        log(f"job #{job['id']}: {len(targets)} target(s), saving {out_path}", job=job)
         return run_subfinder_once(job, out_path, targets, stop)
     try:
         out_path.unlink()
@@ -567,7 +787,7 @@ def run_subfinder(job, out_path, targets, stop):
         part_targets = targets[start:start + chunk]
         parts.append((idx, start, part_targets))
         log(f"job #{job['id']}: targets {start + 1}-{start + len(part_targets)} of "
-            f"{len(targets)}, appending to {out_path}")
+            f"{len(targets)}, appending to {out_path}", job=job)
 
     def run_chunk(item):
         idx, _start, part_targets = item
@@ -582,7 +802,7 @@ def run_subfinder(job, out_path, targets, stop):
                 break
             if attempt < SUBFINDER_ATTEMPTS:
                 log(f"job #{job['id']}: subfinder chunk {idx}/{len(parts)} failed "
-                    f"(attempt {attempt}/{SUBFINDER_ATTEMPTS}); trying again")
+                    f"(attempt {attempt}/{SUBFINDER_ATTEMPTS}); trying again", job=job)
         return idx, code, err, outputs
 
     workers = max(1, min(SUBFINDER_CHUNK_JOBS, len(parts)))
@@ -626,7 +846,7 @@ def run_subfinder_once(job, out_path, targets, stop):
         return 130, "stopped"
     dir_ = out_path.parent
     dir_.mkdir(parents=True, exist_ok=True)
-    cmd = [SUBFINDER, *ARGS]
+    cmd = [SUBFINDER, *verbose_cli_args(ARGS)]
     if len(targets) == 1:
         cmd += ["-d", targets[0]]
     else:
@@ -636,7 +856,7 @@ def run_subfinder_once(job, out_path, targets, stop):
         cmd += ["-dL", target_file]
     cmd += ["-o", str(out_path)]
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        proc, reader, recent = start_logged_process(cmd, job, "subfinder")
     except OSError as e:
         if len(targets) > 1:
             try:
@@ -653,6 +873,7 @@ def run_subfinder_once(job, out_path, targets, stop):
                     proc.wait(timeout=15)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    proc.wait()
                 return 130, "stopped"
             if time.monotonic() > deadline:
                 proc.kill()
@@ -660,9 +881,14 @@ def run_subfinder_once(job, out_path, targets, stop):
                 return 124, f"subfinder timed out after {int(TIMEOUT)}s"
             heartbeat(job["id"])
             time.sleep(0.25)
-        _, err = proc.communicate()
-        return proc.returncode, (err or "").strip()
+        proc.wait()
+        reader.join(timeout=2)
+        return proc.returncode, "\n".join(recent).strip()
     finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        reader.join(timeout=1)
         if len(targets) > 1:
             try:
                 os.unlink(target_file)
@@ -1106,7 +1332,7 @@ def probe_input_covered(value, hosts, pairs):
     return k[:2] in hosts
 
 
-def run_httpx_chunk(subs_path, part_out, list_path, hosts, stop):
+def run_httpx_chunk(job, subs_path, part_out, list_path, hosts, stop):
     """Run one httpx chunk; return (error, timed_out). Part files stay in
     place for the caller to merge and remove."""
     if stop():
@@ -1115,10 +1341,9 @@ def run_httpx_chunk(subs_path, part_out, list_path, hosts, stop):
         write_lines(list_path, hosts)
     except OSError as e:
         return f"could not write the probe list: {e}", False
-    cmd = [HTTPX, *HTTPX_ARGS, "-l", str(list_path), "-o", str(part_out), "-oa"]
+    cmd = [HTTPX, *verbose_cli_args(HTTPX_ARGS), "-l", str(list_path), "-o", str(part_out), "-oa"]
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                text=True, cwd=str(subs_path.parent))
+        proc, reader, recent = start_logged_process(cmd, job, "httpx", cwd=subs_path.parent)
     except OSError as e:
         return f"httpx could not start: {e}", False
     deadline = time.monotonic() + HTTPX_TIMEOUT
@@ -1142,13 +1367,16 @@ def run_httpx_chunk(subs_path, part_out, list_path, hosts, stop):
                 break
             time.sleep(0.25)
         if not err:
-            _, stderr = proc.communicate()
+            proc.wait()
+            reader.join(timeout=2)
             if proc.returncode != 0:
-                err = (stderr or "").strip()[-1000:] or f"httpx exited with status {proc.returncode}"
+                err = ("\n".join(recent).strip()[-1000:]
+                       or f"httpx exited with status {proc.returncode}")
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+        reader.join(timeout=1)
     return err, timed_out
 
 
@@ -1188,7 +1416,7 @@ def run_httpx(job, subs_path, hosts, stop):
     pending = list(hosts)
     chunk = HTTPX_CHUNK if HTTPX_CHUNK > 0 else len(pending)
     initial_runs = (len(pending) + chunk - 1) // chunk
-    log(f"job #{job['id']}: probing {len(pending)} host(s) in {initial_runs} run(s), saving {out_path}")
+    log(f"job #{job['id']}: probing {len(pending)} host(s) in {initial_runs} run(s), saving {out_path}", job=job)
     err, stopped = "", False
     leftover = []
     try:
@@ -1200,7 +1428,7 @@ def run_httpx(job, subs_path, hosts, stop):
             parts = [pending[i:i + chunk] for i in range(0, len(pending), chunk)]
             if attempt > 1:
                 log(f"job #{job['id']}: probing {len(pending)} unprobed host(s), "
-                    f"attempt {attempt}/{HTTPX_ATTEMPTS}")
+                    f"attempt {attempt}/{HTTPX_ATTEMPTS}", job=job)
             tasks = []
             for i, part in enumerate(parts, 1):
                 tag = f"a{attempt}-{i}"
@@ -1214,7 +1442,7 @@ def run_httpx(job, subs_path, hosts, stop):
             results = []
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
                 futures = {
-                    ex.submit(run_httpx_chunk, subs_path, part_out, part_list, part, stop):
+                    ex.submit(run_httpx_chunk, job, subs_path, part_out, part_list, part, stop):
                         (i, part, part_out, part_list)
                     for i, part, part_out, part_list in tasks
                 }
@@ -1250,10 +1478,10 @@ def run_httpx(job, subs_path, hosts, stop):
                                 attempt_err = chunk_err
                         if timed_out and probe_has_output(part_out):
                             log(f"job #{job['id']}: {chunk_err} on chunk {i}/{len(parts)}; "
-                                f"kept partial output, {len(missing)} host(s) unprobed")
+                                f"kept partial output, {len(missing)} host(s) unprobed", job=job)
                         else:
                             tail = f" ({len(missing)} host(s) unprobed)" if missing else ""
-                            log(f"job #{job['id']}: probe chunk {i}/{len(parts)}: {chunk_err}{tail}")
+                            log(f"job #{job['id']}: probe chunk {i}/{len(parts)}: {chunk_err}{tail}", job=job)
                 for p in (part_out, part_list, part_json,
                           Path(str(part_out) + ".csv"), Path(str(part_out) + ".md")):
                     try:
@@ -1269,7 +1497,7 @@ def run_httpx(job, subs_path, hosts, stop):
             pending = dedupe_hosts(next_pending)
             if attempt < HTTPX_ATTEMPTS:
                 log(f"job #{job['id']}: {len(pending)} host(s) still unprobed after "
-                    f"attempt {attempt}/{HTTPX_ATTEMPTS}; trying them again")
+                    f"attempt {attempt}/{HTTPX_ATTEMPTS}; trying them again", job=job)
                 continue
             if attempt_err:
                 err = f"{attempt_err}; {len(pending)} host(s) unprobed after {attempt} attempt(s)"
@@ -1353,12 +1581,12 @@ def run_screenshots(job, directory, urls, stop):
         if why:
             break
         if todo and attempt < HTTPX_SHOT_ATTEMPTS:
-            log(f"job #{job['id']}: {len(todo)} host(s) without a capture, trying again")
+            log(f"job #{job['id']}: {len(todo)} host(s) without a capture, trying again", job=job)
     if captured:
         record_shots(program_dir)
     if todo and not why:
         log(f"job #{job['id']}: {len(todo)} host(s) had no capture "
-            f"(the page did not load in a headless browser)")
+            f"(the page did not load in a headless browser)", job=job)
     return why
 
 
@@ -1380,25 +1608,24 @@ def screenshot_round(job, program_dir, urls, stop):
             return f"could not write the screenshot list: {e}"
         cmd = [HTTPX, *HTTPX_SHOT_ARGS, "-silent", "-l", str(list_path), "-o", str(out_path)]
         try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                    text=True, cwd=str(program_dir))
+            proc, reader, recent = start_logged_process(cmd, job, "httpx", cwd=program_dir)
         except OSError as e:
             stop_runs(procs)
             clean_shot_files(procs, [(list_path, out_path)])
             return f"httpx could not start the screenshot pass: {e}"
-        procs.append((proc, list_path, out_path))
-    log(f"job #{job['id']}: screenshotting {len(urls)} host(s) in {runs} parallel run(s)")
+        procs.append((proc, reader, recent, list_path, out_path))
+    log(f"job #{job['id']}: screenshotting {len(urls)} host(s) in {runs} parallel run(s)", job=job)
     deadline = time.monotonic() + HTTPX_SHOT_TIMEOUT if HTTPX_SHOT_TIMEOUT > 0 else None
     why = ""
     while True:
-        if all(proc.poll() is not None for proc, _, _ in procs):
+        if all(proc.poll() is not None for proc, _, _, _, _ in procs):
             break
         if stop():
             stop_runs(procs)
             why = "stopped"
             break
         if deadline is not None and time.monotonic() > deadline:
-            for proc, _, _ in procs:
+            for proc, _, _, _, _ in procs:
                 if proc.poll() is None:
                     proc.kill()
             why = f"screenshots timed out after {int(HTTPX_SHOT_TIMEOUT)}s"
@@ -1413,10 +1640,10 @@ def screenshot_round(job, program_dir, urls, stop):
 
 def stop_runs(procs):
     """End every screenshot process that is still running."""
-    for proc, _, _ in procs:
+    for proc, _, _, _, _ in procs:
         if proc.poll() is None:
             proc.terminate()
-    for proc, _, _ in procs:
+    for proc, _, _, _, _ in procs:
         try:
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
@@ -1428,14 +1655,16 @@ def clean_shot_files(procs, extra):
     """Wait for the screenshot runs, return the first error, and remove their
     list and output files."""
     errors = ""
-    for proc, list_path, out_path in procs:
+    for proc, reader, recent, list_path, out_path in procs:
         try:
-            _, err = proc.communicate(timeout=15)
+            proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             proc.kill()
-            _, err = proc.communicate()
+            proc.wait()
+        reader.join(timeout=2)
         if not errors and proc.returncode not in (0, None):
-            errors = (err or "").strip()[-1000:] or (
+            err = "\n".join(recent).strip()
+            errors = err[-1000:] or (
                 f"the screenshot pass exited with status {proc.returncode}")
         for p in (list_path, out_path):
             try:
@@ -1492,6 +1721,8 @@ def run_one(job):
     targets = job.get("targets") or []
     probes = job.get("probes") or []
     if not targets and not probes and not (job.get("cidrs") or job.get("patterns")):
+        log(f"job #{job['id']} failed: the job has no targets", job=job)
+        flush_logs()
         api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
             {"worker": NAME, "error": "the job has no targets"})
         return
@@ -1504,7 +1735,8 @@ def run_one(job):
             return
         code, err = run_subfinder(job, out_path, targets, halted)
         if code != 0 and not halted():
-            log(f"job #{job['id']} failed: subfinder exited {code}: {err[-1000:]}")
+            log(f"job #{job['id']} failed: subfinder exited {code}: {err[-1000:]}", job=job)
+            flush_logs()
             api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
                 {"worker": NAME, "error": (err[-1000:] or f"subfinder exited with status {code}")})
             prune_old_runs(out_path.parent, KEEP_RUNS)
@@ -1524,7 +1756,7 @@ def run_one(job):
             return
         probe_path, probe_err = run_httpx(job, out_path, hosts, halted)
         if probe_err:
-            log(f"job #{job['id']}: HTTP probe: {probe_err}")
+            log(f"job #{job['id']}: HTTP probe: {probe_err}", job=job)
     probe_results = read_probe_results(probe_path) if probe_path else []
     if halted():
         prune_old_runs(out_path.parent, KEEP_RUNS)
@@ -1533,7 +1765,7 @@ def run_one(job):
         shot_urls = [r["url"] for r in probe_results if worth_screenshot(r["status"])]
         shot_err = run_screenshots(job, out_path.parent, shot_urls, halted) if not halted() else ""
         if shot_err:
-            log(f"job #{job['id']}: screenshots: {shot_err}")
+            log(f"job #{job['id']}: screenshots: {shot_err}", job=job)
         prune_outputs(out_path.parent, KEEP_RUNS if KEEP_RUNS > 0 else 0)
         if probe_path:
             widen_probe_files(Path(probe_path).parent)
@@ -1541,6 +1773,7 @@ def run_one(job):
     if halted():
         prune_old_runs(out_path.parent, KEEP_RUNS)
         return
+    flush_logs()
     status, done = api("POST", f"/api/v1/recon/jobs/{job['id']}/complete",
                        {"worker": NAME, "output_path": str(out_path), "results": results,
                         "probe_path": probe_path, "probe_error": probe_err,
@@ -1550,12 +1783,12 @@ def run_one(job):
         drop_probe_extras(probe_path)
     if status == 200:
         log(f"job #{job['id']} done: {len(results)} subdomain(s) -> {out_path}"
-            + (f", probe -> {probe_path}" if probe_path else ""))
+            + (f", probe -> {probe_path}" if probe_path else ""), job=job)
         save_latest(job, out_path, results, probe_path)
     else:
-        log(f"uploading job #{job['id']} failed: HTTP {status} {done}")
+        log(f"uploading job #{job['id']} failed: HTTP {status} {done}", job=job)
+    flush_logs()
     prune_old_runs(out_path.parent, KEEP_RUNS)
-
 
 def claim_jobs():
     """Claim the jobs of one batch: up to HUNTDECK_RECON_BATCH_JOBS jobs or
@@ -1599,7 +1832,7 @@ def release_recon_jobs(ids):
     status, resp = api("POST", "/api/v1/recon/jobs/release",
                        {"worker": NAME, "ids": list(ids)})
     if status != 200:
-        log(f"could not release the paused batch's other jobs: HTTP {status} {resp}")
+        log(f"could not release the paused batch's other jobs: HTTP {status} {resp}", job_ids=ids)
 
 
 def complete_batch_job(job, results, urls, batch_probe_path, probe_lines, probe_err, batch_dir, stop):
@@ -1618,7 +1851,7 @@ def complete_batch_job(job, results, urls, batch_probe_path, probe_lines, probe_
         if shot_urls and not stop():
             shot_err = run_screenshots(job, batch_dir, shot_urls, stop)
             if shot_err:
-                log(f"job #{job['id']}: screenshots: {shot_err}")
+                log(f"job #{job['id']}: screenshots: {shot_err}", job=job)
         if stop():
             return False
         copy_screenshots(out_path.parent, batch_dir, urls)
@@ -1632,6 +1865,7 @@ def complete_batch_job(job, results, urls, batch_probe_path, probe_lines, probe_
         job_probe_err = probe_err
     if stop():
         return False
+    flush_logs()
     status, done = api("POST", f"/api/v1/recon/jobs/{job['id']}/complete",
                        {"worker": NAME, "output_path": str(out_path), "results": results,
                         "probe_path": job_probe_path, "probe_error": job_probe_err,
@@ -1639,10 +1873,11 @@ def complete_batch_job(job, results, urls, batch_probe_path, probe_lines, probe_
                        timeout=600)
     if status == 200:
         log(f"job #{job['id']} done (batch): {len(results)} subdomain(s) -> {out_path}"
-            + (f", probe -> {job_probe_path}" if job_probe_path else ""))
+            + (f", probe -> {job_probe_path}" if job_probe_path else ""), job=job)
         save_latest(job, out_path, results, job_probe_path)
     else:
-        log(f"uploading job #{job['id']} failed: HTTP {status} {done}")
+        log(f"uploading job #{job['id']} failed: HTTP {status} {done}", job=job)
+    flush_logs()
     prune_old_runs(out_path.parent, KEEP_RUNS)
     return True
 
@@ -1652,8 +1887,10 @@ def run_batch(jobs):
     slice is uploaded to it. The jobs keep their own pages and files."""
     first = jobs[0]
     ids = [job["id"] for job in jobs]
+    batch_job = dict(first, _log_job_ids=ids)
     halted = lambda: stopping() or job_paused(ids)
     batch_dir = Path(tempfile.mkdtemp(prefix=".batch-", dir=OUT_DIR))
+    batch_name = f"batch #{first['id']}..#{jobs[-1]['id']}"
     try:
         targets, probes, seen, seen_probes = [], [], set(), set()
         for job in jobs:
@@ -1666,36 +1903,40 @@ def run_batch(jobs):
                     seen_probes.add(p)
                     probes.append(p)
         combined = batch_dir / "subs.txt"
-        log(f"batch #{first['id']}..#{jobs[-1]['id']}: {len(jobs)} job(s), "
+        log(f"{batch_name}: {len(jobs)} job(s), "
             f"{len(targets)} wildcard(s), {len(probes)} direct probe(s), "
-            f"{sum(cidr_count(j) for j in jobs)} range address(es)")
+            f"{sum(cidr_count(j) for j in jobs)} range address(es)", job_ids=ids)
         # Check in before starting work: a job paused since the last
         # heartbeat ends the batch here, and a resumed job's id leaves the
         # paused set before halted() reads it.
         heartbeat(first["id"], force=True)
         if halted():
             if job_paused(ids) and not stopping():
-                log(f"batch #{first['id']}..#{jobs[-1]['id']}: paused job ended the batch")
+                log(f"{batch_name}: paused job ended the batch", job_ids=ids)
                 release_recon_jobs(ids)
+            flush_logs()
             return
         results = []
         if targets:
-            code, err = run_subfinder(first, combined, targets, halted)
+            code, err = run_subfinder(batch_job, combined, targets, halted)
             if code != 0:
                 if job_paused(ids) and not stopping():
-                    log(f"batch #{first['id']}..#{jobs[-1]['id']}: paused job ended the batch")
+                    log(f"{batch_name}: paused job ended the batch", job_ids=ids)
                     release_recon_jobs(ids)
                 elif not stopping():
-                    log(f"batch #{first['id']}..#{jobs[-1]['id']} failed: subfinder exited {code}: {err[-1000:]}")
+                    log(f"{batch_name} failed: subfinder exited {code}: {err[-1000:]}", job_ids=ids)
+                    flush_logs()
                     for job in jobs:
                         api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
                             {"worker": NAME, "error": (err[-1000:] or f"subfinder exited with status {code}")})
                         prune_old_runs(job_dir(job), KEEP_RUNS)
+                flush_logs()
                 return
             if halted():
                 if job_paused(ids) and not stopping():
-                    log(f"batch #{first['id']}..#{jobs[-1]['id']}: paused job ended the batch")
+                    log(f"{batch_name}: paused job ended the batch", job_ids=ids)
                     release_recon_jobs(ids)
+                flush_logs()
                 return
             results = read_results(combined)
         write_lines(combined, results)
@@ -1718,19 +1959,21 @@ def run_batch(jobs):
             heartbeat(first["id"], force=True)
             if halted():
                 if job_paused(ids) and not stopping():
-                    log(f"batch #{first['id']}..#{jobs[-1]['id']}: paused job ended the batch")
+                    log(f"{batch_name}: paused job ended the batch", job_ids=ids)
                     release_recon_jobs(ids)
+                flush_logs()
                 return
-            batch_probe_path, probe_err = run_httpx(first, combined, hosts, halted)
+            batch_probe_path, probe_err = run_httpx(batch_job, combined, hosts, halted)
             if probe_err:
-                log(f"batch #{first['id']}..#{jobs[-1]['id']}: HTTP probe: {probe_err}")
+                log(f"{batch_name}: HTTP probe: {probe_err}", job_ids=ids)
             if batch_probe_path:
                 probe_lines = {line.split(" ", 1)[0]: line for line in read_results(batch_probe_path)}
 
         if halted():
             if job_paused(ids) and not stopping():
-                log(f"batch #{first['id']}..#{jobs[-1]['id']}: paused job ended the batch")
+                log(f"{batch_name}: paused job ended the batch", job_ids=ids)
                 release_recon_jobs(ids)
+            flush_logs()
             return
 
         # Each job's pages, probe rows, screenshots and responses are
@@ -1740,20 +1983,22 @@ def run_batch(jobs):
         for job in jobs:
             if halted():
                 if job_paused(ids) and not stopping():
-                    log(f"batch #{first['id']}..#{jobs[-1]['id']}: paused job ended the batch")
+                    log(f"{batch_name}: paused job ended the batch", job_ids=ids)
                     release_recon_jobs(ids)
+                flush_logs()
                 return
             found = {(h or "").lower() for h in by_job[job["id"]]}
             urls = [u for u in probe_lines if owns_probe(u, job, found)]
             if not complete_batch_job(job, by_job[job["id"]], urls, batch_probe_path,
                                       probe_lines, probe_err, batch_dir, halted):
                 if job_paused(ids) and not stopping():
-                    log(f"batch #{first['id']}..#{jobs[-1]['id']}: paused job ended the batch")
+                    log(f"{batch_name}: paused job ended the batch", job_ids=ids)
                     release_recon_jobs(ids)
+                flush_logs()
                 return
     finally:
+        flush_logs()
         shutil.rmtree(batch_dir, ignore_errors=True)
-
 
 def purge_output():
     """Delete everything this worker saved under its output directory: every
@@ -1797,6 +2042,7 @@ def main():
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
 
+    start_log_sink()
     log(f"worker {NAME}: {URL}, subfinder {SUBFINDER}, output {OUT_DIR}")
     clean_stale_batches()
     heartbeat(force=True, restarted=True)
@@ -1829,8 +2075,10 @@ def main():
             run_one(jobs[0])
         else:
             run_batch(jobs)
+        flush_logs()
     heartbeat(force=True)
     log("stopped")
+    flush_logs()
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1290,5 +1291,160 @@ func TestReconPauseResumeFlow(t *testing.T) {
 	if res, _ := doJSON(t, ro, http.MethodPost, "/api/v1/recon/jobs/release",
 		apiReconReleaseJSON{Worker: "wsl", IDs: []int64{1}}); res.StatusCode != http.StatusNotFound {
 		t.Errorf("read-only release API = %d; want 404", res.StatusCode)
+	}
+}
+
+// A worker's terminal lines are stored per job, read in cursor pages, shown
+// on the job page with escaping, and downloadable; shared batch lines appear
+// on every job's page. Invalid input is refused and a read-only copy has no
+// terminal API.
+func TestReconTerminalLogsAPIAndPage(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	if res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"all": {"1"}}, nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("queue all = %d", res.StatusCode)
+	}
+	var ids []int64
+	for range 2 {
+		res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("claim = %d: %s", res.StatusCode, body)
+		}
+		var claim apiReconClaimJSON
+		if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+			t.Fatalf("claim = %s", body)
+		}
+		ids = append(ids, claim.Job.ID)
+	}
+	first, second := ids[0], ids[1]
+
+	// Bad batches are refused before anything is stored.
+	good := apiReconLogAppendJSON{Worker: "wsl", Entries: []apiReconLogAppendEntry{{
+		Source: "worker", Kind: "log", Text: "line", JobIDs: []int64{first}}}}
+	many := apiReconLogAppendJSON{Worker: "wsl"}
+	for range reconLogMaxEntries + 1 {
+		many.Entries = append(many.Entries, good.Entries[0])
+	}
+	bad := []struct {
+		name string
+		body apiReconLogAppendJSON
+	}{
+		{"no worker", apiReconLogAppendJSON{Entries: good.Entries}},
+		{"bad source", apiReconLogAppendJSON{Worker: "wsl", Entries: []apiReconLogAppendEntry{{Source: "nmap", Kind: "log", Text: "x", JobIDs: []int64{first}}}}},
+		{"bad kind", apiReconLogAppendJSON{Worker: "wsl", Entries: []apiReconLogAppendEntry{{Source: "worker", Kind: "debug", Text: "x", JobIDs: []int64{first}}}}},
+		{"no jobs", apiReconLogAppendJSON{Worker: "wsl", Entries: []apiReconLogAppendEntry{{Source: "worker", Kind: "log", Text: "x"}}}},
+		{"negative job", apiReconLogAppendJSON{Worker: "wsl", Entries: []apiReconLogAppendEntry{{Source: "worker", Kind: "log", Text: "x", JobIDs: []int64{-1}}}}},
+		{"too many lines", many},
+	}
+	for _, tt := range bad {
+		res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/logs", tt.body)
+		if res.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400: %s", tt.name, res.StatusCode, body)
+		}
+	}
+
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/logs", apiReconLogAppendJSON{Worker: "wsl", Entries: []apiReconLogAppendEntry{
+		{At: at, Source: "subfinder", Kind: "command", Text: "subfinder -v -nc -d acme.example", JobIDs: []int64{first, second}},
+		{At: at.Add(time.Second), Source: "subfinder", Kind: "stderr", Text: "\x1b[92m[DBG]\x1b[0m found\x00 one\nnext", JobIDs: []int64{first, second, 99999}},
+		{At: at.Add(2 * time.Second), Source: "worker", Kind: "log", Text: "<script>alert(1)</script> & done", JobIDs: []int64{first}},
+		{At: at.Add(3 * time.Second), Source: "httpx", Kind: "stderr", Text: " \x00\r\n", JobIDs: []int64{first}},
+	}})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("append logs = %d: %s", res.StatusCode, body)
+	}
+	var stored apiReconLogsStoredJSON
+	if err := json.Unmarshal([]byte(body), &stored); err != nil || stored.Stored != 3 {
+		t.Fatalf("append logs = %s; want 3 stored", body)
+	}
+
+	// Cursor pages, oldest first, with the shared lines on both jobs.
+	read := func(jobID int64, query string) apiReconLogListJSON {
+		t.Helper()
+		res, body := doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs/"+itoa(jobID)+"/logs"+query, nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("read logs %s = %d: %s", query, res.StatusCode, body)
+		}
+		var page apiReconLogListJSON
+		if err := json.Unmarshal([]byte(body), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	page := read(first, "?limit=1")
+	if page.JobID != first || page.Total != 3 || !page.HasMore || len(page.Logs) != 1 ||
+		page.Logs[0].Text != "subfinder -v -nc -d acme.example" || page.Logs[0].Source != "subfinder" ||
+		page.Logs[0].Kind != "command" || !page.Logs[0].At.Equal(at) || page.Next != page.Logs[0].ID {
+		t.Fatalf("first log page = %+v", page)
+	}
+	page = read(first, "?limit=1&after="+strconv.FormatInt(page.Next, 10))
+	if page.Total != 3 || !page.HasMore || len(page.Logs) != 1 ||
+		page.Logs[0].Text != "[DBG] found one next" || page.Logs[0].Kind != "stderr" {
+		t.Fatalf("second log page = %+v", page)
+	}
+	page = read(first, "?after="+strconv.FormatInt(page.Next, 10))
+	if page.Total != 3 || page.HasMore || len(page.Logs) != 1 ||
+		page.Logs[0].Text != "<script>alert(1)</script> & done" {
+		t.Fatalf("last log page = %+v", page)
+	}
+	shared := read(second, "")
+	if shared.Total != 2 || len(shared.Logs) != 2 || shared.Logs[0].Text != "subfinder -v -nc -d acme.example" ||
+		shared.Logs[1].Text != "[DBG] found one next" {
+		t.Fatalf("shared batch logs = %+v; want both shared lines", shared)
+	}
+
+	// Bad cursors and unknown jobs are refused; a read-only copy refuses both
+	// log operations.
+	if res, body := doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs/"+itoa(first)+"/logs?after=-1", nil); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("negative after = %d %s; want 400", res.StatusCode, body)
+	}
+	if res, body := doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs/999999/logs", nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("missing job logs = %d %s; want 404", res.StatusCode, body)
+	}
+	ro := newTestEnv(t, func(d *Deps) { d.ReadOnly = true })
+	if res, body := doJSON(t, ro, http.MethodPost, "/api/v1/recon/logs", good); res.StatusCode != http.StatusNotFound {
+		t.Errorf("read-only append logs = %d %s; want 404", res.StatusCode, body)
+	}
+	if res, body := doJSON(t, ro, http.MethodGet, "/api/v1/recon/jobs/"+itoa(first)+"/logs", nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("read-only read logs = %d %s; want 404", res.StatusCode, body)
+	}
+	if res, _ := ro.do(ro.client(), http.MethodGet, "/recon/"+itoa(first)+"/logs.txt", nil, nil); res.StatusCode != http.StatusNotFound {
+		t.Errorf("read-only log download = %d; want 404", res.StatusCode)
+	}
+
+	// The job page renders the terminal with the stored lines escaped and the
+	// live controls the script wires up.
+	_, html := e.do(c, http.MethodGet, "/recon/"+itoa(first), nil, nil)
+	for _, want := range []string{
+		`data-recon-terminal`, `data-recon-job-log="` + itoa(first) + `"`, `data-recon-job-status="running"`,
+		`data-recon-log-live="1"`, `data-term-filter="worker"`, `data-term-filter="subfinder"`,
+		`data-term-filter="httpx"`, `data-term-autoscroll`, `data-term-copy`, `data-term-clear`,
+		`data-term-refresh`, `role="log"`, `aria-live="polite"`, `term-kind-command`, `term-prompt`,
+		`data-log-source="subfinder"`, `<span class="term-text">subfinder -v -nc -d acme.example</span>`,
+		`&lt;script&gt;alert(1)&lt;/script&gt; &amp; done`, `href="/recon/` + itoa(first) + `/logs.txt"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("job page lacks %q", want)
+		}
+	}
+	if strings.Contains(html, "<script>alert(1)</script>") {
+		t.Error("job page rendered stored terminal text as HTML")
+	}
+
+	// The download is plain text with timestamps, sources and $ commands.
+	res, body = e.do(c, http.MethodGet, "/recon/"+itoa(first)+"/logs.txt", nil, nil)
+	if res.StatusCode != http.StatusOK || !strings.Contains(res.Header.Get("Content-Type"), "text/plain") ||
+		!strings.Contains(res.Header.Get("Content-Disposition"), "_terminal.log") {
+		t.Fatalf("log download = %d %v", res.StatusCode, res.Header)
+	}
+	for _, want := range []string{
+		"[2026-12-01 09:00:00] [subfinder] $ subfinder -v -nc -d acme.example\n",
+		"[2026-12-01 09:00:01] [subfinder] [DBG] found one next\n",
+		"[2026-12-01 09:00:02] [worker] <script>alert(1)</script> & done\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("log download lacks %q; got:\n%s", want, body)
+		}
 	}
 }

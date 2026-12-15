@@ -14,7 +14,11 @@ and IP, with the screenshot and stored response's paths), and checks in under
 `/api/v1/recon/…`. Its findings are also two plain-text lists across every
 program, ready to pipe: `/api/v1/results` (each subdomain once, in name order)
 and `/api/v1/results_httprobe` (each host from every program's newest probe,
-one httpx line per URL). See [Subdomain reconnaissance](recon.md).
+one httpx line per URL). Each job's page also has a live terminal of the
+worker's progress, exact subfinder/httpx commands and verbose stderr: the
+worker reports lines in batches with `POST /api/v1/recon/logs`, and a page
+reads them after a cursor with `GET /api/v1/recon/jobs/{id}/logs?after=0`.
+See [Subdomain reconnaissance](recon.md).
 
 
 Targets come back as plain text by default, streamed in full, so they pipe
@@ -44,6 +48,7 @@ curl -s "http://127.0.0.1:8080/api/v1/targets?kind=wildcards&sort=best"   # newe
 subfinder -d example.com -silent | curl -s --data-binary @- "http://127.0.0.1:8080/api/v1/match?format=txt"   # keep the in-scope hosts
 curl -s -X POST http://127.0.0.1:8080/api/v1/recon/jobs -d '{"program":"hackerone/acme"}'   # queue a program's recon
 curl -s "http://127.0.0.1:8080/api/v1/recon/jobs?status=queued"   # what a worker can take
+curl -s "http://127.0.0.1:8080/api/v1/recon/jobs/1/logs?after=0"   # a run's stored terminal lines
 curl -s "http://127.0.0.1:8080/api/v1/results"   # every subdomain found, one per line
 curl -s "http://127.0.0.1:8080/api/v1/results_httprobe"   # every host the newest probe answered
 curl -s "http://127.0.0.1:8080/api/v1/reports?status=you"     # your reports waiting on your reply
