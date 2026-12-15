@@ -70,7 +70,7 @@
       <td class="num" data-recon-count>{{num .ResultCount}}</td>
       <td class="nowrap" title="{{datetime .RequestedAt}}">{{ago .RequestedAt}}</td>
       <td class="mono recon-out" data-recon-output>{{if .OutputPath}}<span title="{{.OutputPath}}">{{base .OutputPath}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
-      <td class="acts nowrap"><a class="icon-btn" href="/recon/{{.ID}}" title="Open this run"><svg class="i"><use href="#i-chev"/></svg></a>{{if or (eq .Status "queued") (eq .Status "running")}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/cancel"><button type="submit" class="icon-btn" title="Cancel"><svg class="i"><use href="#i-ban"/></svg></button></form>{{end}}</td>
+      <td class="acts nowrap"><a class="icon-btn" href="/recon/{{.ID}}" title="Open this run"><svg class="i"><use href="#i-chev"/></svg></a>{{if or (eq .Status "queued") (eq .Status "running")}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/pause"><button type="submit" class="icon-btn" title="Pause this run"><svg class="i"><use href="#i-pause"/></svg></button></form><form class="recon-inline" method="post" action="/recon/{{.ID}}/cancel"><button type="submit" class="icon-btn" title="Cancel"><svg class="i"><use href="#i-ban"/></svg></button></form>{{else if eq .Status "paused"}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/resume"><button type="submit" class="icon-btn" title="Resume this run"><svg class="i"><use href="#i-play"/></svg></button></form>{{end}}</td>
     </tr>{{end}}</tbody>
   </table>
   </div>

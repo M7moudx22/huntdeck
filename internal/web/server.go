@@ -257,6 +257,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /results", s.results)
 	mux.HandleFunc("POST /recon/start", s.reconStart)
 	mux.HandleFunc("POST /recon/stop", s.reconStopAll)
+	mux.HandleFunc("POST /recon/pause", s.reconPauseAll)
 	mux.HandleFunc("POST /recon/resume", s.reconResumeAll)
 	mux.HandleFunc("POST /recon/purge", s.reconPurge)
 	mux.HandleFunc("POST /recon/reset", s.reconReset)
@@ -268,6 +269,8 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /recon/{id}/probe/{seq}/response", s.reconProbeResponse)
 	mux.HandleFunc("GET /recon/{id}/shots.json", s.reconShotList)
 	mux.HandleFunc("POST /recon/{id}/cancel", s.reconCancel)
+	mux.HandleFunc("POST /recon/{id}/pause", s.reconPauseJob)
+	mux.HandleFunc("POST /recon/{id}/resume", s.reconResumeJob)
 	mux.HandleFunc("POST /recon/{id}/again", s.reconAgain)
 	mux.HandleFunc("GET /programs/{platform}/{handle}/subdomains.txt", s.programSubdomains)
 	mux.HandleFunc("GET /changes", s.changes)
@@ -381,6 +384,7 @@ func (s *server) apiRoutes() []apiRoute {
 		{"GET /api/v1/recon/jobs", s.apiReconJobs},
 		{"GET /api/v1/recon/jobs/{id}", s.apiReconJob},
 		{"POST /api/v1/recon/jobs/claim", s.apiReconClaim},
+		{"POST /api/v1/recon/jobs/release", s.apiReconRelease},
 		{"POST /api/v1/recon/jobs/{id}/complete", s.apiReconComplete},
 		{"POST /api/v1/recon/jobs/{id}/fail", s.apiReconFail},
 		{"POST /api/v1/recon/worker", s.apiReconHeartbeat},
@@ -650,10 +654,13 @@ var flashMessages = map[string]string{
 	"report-deleted":         "Report deleted.",
 	"invite-accepting":       "Accepting: the platform is slow to answer (it may be signing in). Refresh in a minute; the program refreshes once it's accepted.",
 	"recon-queued":           "Enumeration queued. A worker picks it up as soon as it checks in (usually seconds); this page updates itself.",
-	"recon-all-active":       "Every program that matches already has a run queued or running. The worker is working through them; Stop all or Delete all jobs above starts the queue over.",
+	"recon-all-active":       "Every program that matches already has a run queued, running or paused. The worker is working through them; Stop all or Delete all jobs above starts the queue over.",
 	"recon-reset":            "Every recon job, probed host and subdomain is deleted. The worker's files stay on its disk: Delete saved files removes those too.",
-	"recon-stopped":          "Queue stopped: every queued and running job is canceled, and the worker pauses after the request it is on. Resume all puts the canceled jobs back in the queue.",
-	"recon-resumed":          "Queue resumed: canceled jobs are queued again and the worker carries on with the oldest one.",
+	"recon-stopped":          "Queue stopped: every queued, running or paused job is canceled, and the worker stops its current work. Resume all puts the canceled jobs back in the queue.",
+	"recon-paused":           "Queue paused: every queued and running job is held, and the worker stops its current work. Resume all puts the paused jobs back in the queue.",
+	"recon-resumed":          "Queue resumed: canceled and paused jobs are queued again and the worker carries on with the oldest one.",
+	"recon-paused-job":       "Run paused. Resume it from here, or use Resume all to requeue every paused job.",
+	"recon-resumed-job":      "Run queued again. A worker picks it up as soon as it checks in.",
 	"recon-purge":            "The worker will delete every saved screenshot and response the next time it checks in (or when its current run ends).",
 	"recon-canceled":         "Run canceled.",
 	"recon-worker-forgotten": "Worker forgotten. If it checks in again under that name, it's listed again.",
@@ -675,9 +682,11 @@ var flashErrors = map[string]string{ //nolint:gosec // flash message keys, not c
 	"browser-busy":        "A login is running in the browser just now: close it once that's done.",
 	"recon-program":       "Pick at least one program to enumerate.",
 	"recon-none":          "Nothing to enumerate: the program has no in-scope domains, or that target isn't one of them.",
-	"recon-active":        "That program already has a run queued or running.",
+	"recon-active":        "That program already has a run queued, running or paused.",
 	"recon-failed":        "The run couldn't be queued. The server log says why.",
-	"recon-not-running":   "That run isn't queued or running any more.",
+	"recon-not-running":   "That run isn't queued, running or paused any more.",
+	"recon-not-pauseable": "That run isn't queued or running any more.",
+	"recon-not-paused":    "That run isn't paused.",
 	"recon-worker-online": "That worker is online. Stop it first (systemctl --user stop huntdeck-subfinder), then forget it.",
 	"recon-worker-gone":   "That worker is already gone. Refresh the page to see the current list.",
 }

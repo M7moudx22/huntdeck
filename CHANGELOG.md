@@ -7,6 +7,21 @@ version.
 
 ## Unreleased
 
+- The Recon page can pause runs without canceling them: **Pause all** holds
+  every queued and running job and stops the worker's current work, each
+  queued or running job has a pause button (on the Recon page, a program's
+  Subdomains tab and its own page) and each paused job has a resume button;
+  paused jobs have their own count, status and filter. **Stop all** cancels
+  paused jobs too, **Resume all** requeues paused and canceled jobs, and the
+  worker heartbeat now lists the worker's paused jobs (`paused_jobs`) so it
+  ends that work. A new worker API `POST /api/v1/recon/jobs/release` returns a
+  paused batch's other running jobs to the queue.
+- Recon probes no longer turn a long host list into one `httpx timed out
+  after 3600s` failure: the worker splits the probe into chunks of
+  `HUNTDECK_HTTPX_CHUNK` (50 hosts by default; `0` disables splitting), each
+  with its own timeout and merged into the run's output, and it keeps useful
+  partial output instead of reporting a timeout when lines were already
+  written.
 - Recon now decides what to enumerate from the target itself, not the
   platform's asset type. HackerOne (among others) files `*.example.com` as a
   *URL*, so whole-program runs on programs like Cloudflare or HackerOne listed

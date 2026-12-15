@@ -44,6 +44,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
   <div class="recon-totals">
     <a class="fchip" href="/recon?status=queued{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the queued jobs"><b data-recon-total="queued">{{num (index .StatusCounts "queued")}}</b> queued</a>
     <a class="fchip" href="/recon?status=running{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the running jobs"><b data-recon-total="running">{{num (index .StatusCounts "running")}}</b> running</a>
+    <a class="fchip" href="/recon?status=paused{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the paused jobs"><b data-recon-total="paused">{{num (index .StatusCounts "paused")}}</b> paused</a>
     <a class="fchip" href="/recon?status=done{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the finished jobs"><b data-recon-total="done">{{num (index .StatusCounts "done")}}</b> done</a>
     <a class="fchip" href="/recon?status=failed{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the failed jobs"><b data-recon-total="failed">{{num (index .StatusCounts "failed")}}</b> failed</a>
     <a class="fchip" href="/recon?status=canceled{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the canceled jobs"><b data-recon-total="canceled">{{num (index .StatusCounts "canceled")}}</b> canceled</a>
@@ -52,11 +53,14 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
   <p class="recon-lede">Click a count to filter the jobs below.</p>
   <div class="recon-actions">
     {{if not readOnly}}
-    <form method="post" action="/recon/stop" data-confirm="Stop the queue? Every queued and running job is canceled, and the worker pauses after the request it is on. Resume all puts the canceled jobs back in the queue.">
-      <button type="submit" class="button secondary" data-recon-control-button="stop"{{if and (not (index .StatusCounts "queued")) (not (index .StatusCounts "running"))}} disabled{{end}}><svg class="i"><use href="#i-ban"/></svg>Stop all</button>
+    <form method="post" action="/recon/pause" data-confirm="Pause every queued and running job? They keep their place and Resume all puts them back in the queue; the worker stops its current work.">
+      <button type="submit" class="button secondary" data-recon-control-button="pause"{{if and (not (index .StatusCounts "queued")) (not (index .StatusCounts "running"))}} disabled{{end}}><svg class="i"><use href="#i-pause"/></svg>Pause all</button>
     </form>
-    <form method="post" action="/recon/resume" data-confirm="Resume the queue? Every canceled job goes back in the queue and the worker carries on with the oldest one.">
-      <button type="submit" class="button secondary" data-recon-control-button="resume"{{if and (not .Stopped) (not (index .StatusCounts "canceled"))}} disabled{{end}}><svg class="i"><use href="#i-refresh"/></svg>Resume all</button>
+    <form method="post" action="/recon/stop" data-confirm="Stop the queue? Every queued, running or paused job is canceled, and the worker stops its current work. Resume all puts the canceled jobs back in the queue.">
+      <button type="submit" class="button secondary" data-recon-control-button="stop"{{if and (not (index .StatusCounts "queued")) (not (index .StatusCounts "running")) (not (index .StatusCounts "paused"))}} disabled{{end}}><svg class="i"><use href="#i-ban"/></svg>Stop all</button>
+    </form>
+    <form method="post" action="/recon/resume" data-confirm="Resume the queue? Every canceled and paused job goes back in the queue and the worker carries on with the oldest one.">
+      <button type="submit" class="button secondary" data-recon-control-button="resume"{{if and (not .Stopped) (not (index .StatusCounts "canceled")) (not (index .StatusCounts "paused"))}} disabled{{end}}><svg class="i"><use href="#i-refresh"/></svg>Resume all</button>
     </form>
     <form method="post" action="/recon/start" data-confirm="Queue a whole-program run for all {{num .Queueable}} programs that have something in scope? The worker runs them ten at a time.">
       <input type="hidden" name="next" value="{{.Next}}">
@@ -74,12 +78,12 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
     </form>
     {{end}}
   </div>
-  <p class="muted small recon-note">Stop all cancels what is waiting and pauses the worker; Resume all starts it again with the canceled jobs. Run all programs makes one whole-program job per program with something in scope, resumes the queue and hands the worker ten programs at a time until the list is done; clicking it again while the list is queued changes the pace without losing finished runs. Delete saved files is carried out by the worker (HuntDeck mounts its output read-only), so it happens when the worker next checks in. Queueing a program also resumes a stopped queue.</p>
+  <p class="muted small recon-note">Pause all holds every queued and running job and stops the worker's current work; Resume all puts paused and canceled jobs back in the queue. Stop all cancels what is waiting, running or paused and stops the worker; Resume all starts it again with the canceled jobs. Run all programs makes one whole-program job per program with something in scope, resumes the queue and hands the worker ten programs at a time until the list is done; clicking it again while the list is queued changes the pace without losing finished runs. Delete saved files is carried out by the worker (HuntDeck mounts its output read-only), so it happens when the worker next checks in. Queueing a program also resumes a stopped queue.</p>
 </section>
 
 <section class="panel"{{if .Jobs}} data-recon-live{{end}}>
   <div class="panel-head"><h2>Jobs</h2>
-    <span class="recon-filters">{{range $k := (list "queued" "running" "done" "failed" "canceled")}}<a class="fchip{{if eq $.Data.Status $k}} on{{end}}" href="/recon{{if $.Data.Status}}{{if ne $.Data.Status $k}}?status={{$k}}{{end}}{{else}}?status={{$k}}{{end}}">{{$k}} <span class="muted" data-recon-total="{{$k}}">{{num (index $.Data.StatusCounts $k)}}</span></a>{{end}}{{if .Status}} <a class="link small" href="/recon">all</a>{{end}}</span>
+    <span class="recon-filters">{{range $k := (list "queued" "running" "paused" "done" "failed" "canceled")}}<a class="fchip{{if eq $.Data.Status $k}} on{{end}}" href="/recon{{if $.Data.Status}}{{if ne $.Data.Status $k}}?status={{$k}}{{end}}{{else}}?status={{$k}}{{end}}">{{$k}} <span class="muted" data-recon-total="{{$k}}">{{num (index $.Data.StatusCounts $k)}}</span></a>{{end}}{{if .Status}} <a class="link small" href="/recon">all</a>{{end}}</span>
   </div>
   {{if .Jobs}}
   <div class="table-wrap" data-recon-collapse>
@@ -93,7 +97,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
       <td class="num rj-probe" data-recon-probe>{{if .ProbeCount}}{{num .ProbeCount}}{{else}}<span class="zero">—</span>{{end}}</td>
       <td class="nowrap" title="{{datetime .RequestedAt}}">{{ago .RequestedAt}}{{if .Elapsed}} <span class="muted small rj-took">· {{.Elapsed}}</span>{{end}}</td>
       <td class="mono recon-out" data-recon-output>{{if .OutputPath}}<span title="{{.OutputPath}}">{{base .OutputPath}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
-      <td class="acts nowrap"><a class="icon-btn" href="/recon/{{.ID}}" title="Open this run"><svg class="i"><use href="#i-chev"/></svg></a>{{if or (eq .Status "queued") (eq .Status "running")}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/cancel"><button type="submit" class="icon-btn" title="Cancel"><svg class="i"><use href="#i-ban"/></svg></button></form>{{end}}{{if .Again}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/again"><button type="submit" class="icon-btn" title="Queue this program again"><svg class="i"><use href="#i-refresh"/></svg></button></form>{{end}}</td>
+      <td class="acts nowrap"><a class="icon-btn" href="/recon/{{.ID}}" title="Open this run"><svg class="i"><use href="#i-chev"/></svg></a>{{if or (eq .Status "queued") (eq .Status "running")}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/pause"><button type="submit" class="icon-btn" title="Pause this run"><svg class="i"><use href="#i-pause"/></svg></button></form><form class="recon-inline" method="post" action="/recon/{{.ID}}/cancel"><button type="submit" class="icon-btn" title="Cancel"><svg class="i"><use href="#i-ban"/></svg></button></form>{{else if eq .Status "paused"}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/resume"><button type="submit" class="icon-btn" title="Resume this run"><svg class="i"><use href="#i-play"/></svg></button></form>{{end}}{{if .Again}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/again"><button type="submit" class="icon-btn" title="Queue this program again"><svg class="i"><use href="#i-refresh"/></svg></button></form>{{end}}</td>
     </tr>{{end}}</tbody>
   </table>
   </div>
@@ -135,7 +139,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
       <button type="submit" class="button"><svg class="i"><use href="#i-search"/></svg>Queue selected</button>
       <button type="submit" class="button secondary" name="all" value="1" data-confirm="Queue a run for all {{num .Queueable}} programs that have a target? Wildcard assets are subdomain-enumerated and every URL, domain and IP is probed. Each program gets its own job and the worker runs them ten at a time."><svg class="i"><use href="#i-search"/></svg>Queue all {{num .Queueable}} programs</button>
     </div>
-    <p class="muted small recon-note">A run enumerates subdomains only for wildcards, then HTTP-probes every URL, domain and IP in scope with httpx. Queue all makes one job per program ({{num .Queueable}} of the {{num .ProgramPager.Total}} open programs matching the filter have something to run); it skips programs with a run already queued or running. It may take a long time for the worker to get through them.</p>
+    <p class="muted small recon-note">A run enumerates subdomains only for wildcards, then HTTP-probes every URL, domain and IP in scope with httpx. Queue all makes one job per program ({{num .Queueable}} of the {{num .ProgramPager.Total}} open programs matching the filter have something to run); it skips programs with a run already queued, running or paused. It may take a long time for the worker to get through them.</p>
   </form>
   {{template "pager" .ProgramPager}}
   {{else if .ProgramPager.Beyond}}{{template "past-end" .ProgramPager}}

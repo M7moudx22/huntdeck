@@ -88,7 +88,7 @@ type apiReconJob struct {
 	Probes      []string          `json:"probes,omitempty"`      // the hosts and URLs httpx probes as listed
 	CIDRs       []string          `json:"cidrs,omitempty"`       // the IP ranges the worker expands and probes
 	Patterns    []apiReconPattern `json:"patterns,omitempty"`    // URL paths the worker applies to enumerated hosts
-	Status      string            `json:"status"`                // queued, running, done, failed or canceled
+	Status      string            `json:"status"`                // queued, running, paused, done, failed or canceled
 	Results     int               `json:"results"`
 	ProbeCount  int               `json:"probe_count,omitempty"` // httpx output lines the probe returned
 	OutputPath  string            `json:"output_path,omitempty"` // where the worker saved its file

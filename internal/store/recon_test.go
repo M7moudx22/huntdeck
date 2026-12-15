@@ -588,6 +588,16 @@ func TestReconProgramsDue(t *testing.T) {
 	if keys = due(); has(keys, "acme") || !has(keys, "globex") {
 		t.Fatalf("due with an active job = %+v; want only globex", keys)
 	}
+	// A paused active job still keeps the program out of the scheduled queue.
+	if err := s.PauseReconJob(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if keys = due(); has(keys, "acme") || !has(keys, "globex") {
+		t.Fatalf("due with a paused job = %+v; want only globex", keys)
+	}
+	if err := s.ResumeReconJob(ctx, id); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.ClaimReconJob(ctx, "wsl"); err != nil {
 		t.Fatal(err)
 	}
@@ -764,5 +774,277 @@ func TestReconProgramsAndScopes(t *testing.T) {
 	}
 	if _, total, err := s.ReconJobs(ctx, ReconJobFilter{Limit: 10}); err != nil || total != 2 {
 		t.Errorf("jobs = %d, %v; want the two bulk jobs", total, err)
+	}
+}
+
+// A single job can be paused and resumed: pausing a running job keeps its
+// worker so the next heartbeat tells it to stop, and pausing doesn't claim or
+// complete as running. Releasing a paused job's batch puts its other claimed
+// jobs back in the queue without touching paused jobs or another worker's.
+func TestReconPauseResumeAndRelease(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	s := newTestStore(t, func() time.Time { return now })
+	var pid int64
+	if err := s.Write(ctx, func(tx *Tx) error {
+		var err error
+		pid, err = tx.UpsertProgram(ctx, "fake", platform.Program{
+			Handle: "acme", Name: "Acme", URL: "https://acme.example/", State: "open"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(target string) int64 {
+		t.Helper()
+		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconTargetJob,
+			Target: target, Targets: []string{target}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a, b, c, d := mk("a.acme.example"), mk("b.acme.example"), mk("c.acme.example"), mk("d.acme.example")
+	for _, worker := range []string{"wsl", "wsl", "other"} {
+		job, err := s.ClaimReconJob(ctx, worker)
+		if err != nil || job == nil {
+			t.Fatalf("claim for %s = %+v, %v", worker, job, err)
+		}
+	}
+
+	// Pausing a queued job only changes its state; resuming clears the
+	// run fields, and both report a job that is already in the wrong state.
+	if err := s.PauseReconJob(ctx, d); err != nil {
+		t.Fatalf("pause queued job: %v", err)
+	}
+	if j, err := s.ReconJob(ctx, d); err != nil || j.Status != ReconPaused || j.Worker != "" {
+		t.Fatalf("queued job after pause = %+v, %v", j, err)
+	}
+	if err := s.PauseReconJob(ctx, d); !errors.Is(err, ErrReconNotRunning) {
+		t.Errorf("pause an already paused job = %v; want ErrReconNotRunning", err)
+	}
+	if err := s.ResumeReconJob(ctx, d); err != nil {
+		t.Fatalf("resume paused job: %v", err)
+	}
+	if j, err := s.ReconJob(ctx, d); err != nil || j.Status != ReconQueued || j.Worker != "" ||
+		j.StartedAt != nil || j.FinishedAt != nil || j.Error != "" {
+		t.Errorf("queued job after resume = %+v, %v", j, err)
+	}
+	if err := s.ResumeReconJob(ctx, d); !errors.Is(err, ErrReconNotPaused) {
+		t.Errorf("resume a queued job = %v; want ErrReconNotPaused", err)
+	}
+
+	// A running job keeps its worker when paused so the heartbeat can see it.
+	if err := s.PauseReconJob(ctx, a); err != nil {
+		t.Fatalf("pause running job: %v", err)
+	}
+	if j, err := s.ReconJob(ctx, a); err != nil || j.Status != ReconPaused || j.Worker != "wsl" || j.StartedAt == nil {
+		t.Fatalf("running job after pause = %+v, %v; want paused with its worker", j, err)
+	}
+	paused, err := s.ReconPausedJobs(ctx, "wsl")
+	if err != nil || !slices.Equal(paused, []int64{a}) {
+		t.Errorf("paused jobs for wsl = %v, %v; want [%d]", paused, err, a)
+	}
+	if paused, err := s.ReconPausedJobs(ctx, "nobody"); err != nil || len(paused) != 0 {
+		t.Errorf("paused jobs for nobody = %v, %v; want none", paused, err)
+	}
+
+	// Releasing the batch requeues b (running under wsl) but leaves a paused
+	// and c alone (running under another worker). The released job is next.
+	if n, err := s.ReleaseReconJobs(ctx, "wsl", []int64{a, b, c, 9999}); err != nil || n != 1 {
+		t.Fatalf("release batch = %d, %v; want 1", n, err)
+	}
+	if j, err := s.ReconJob(ctx, a); err != nil || j.Status != ReconPaused || j.Worker != "wsl" {
+		t.Errorf("paused job after release = %+v, %v; want still paused", j, err)
+	}
+	if j, err := s.ReconJob(ctx, b); err != nil || j.Status != ReconQueued || j.Worker != "" ||
+		j.StartedAt != nil || j.FinishedAt != nil {
+		t.Errorf("released job = %+v, %v; want queued clean", j, err)
+	}
+	if j, err := s.ReconJob(ctx, c); err != nil || j.Status != ReconRunning || j.Worker != "other" {
+		t.Errorf("another worker's job after release = %+v, %v; want still running", j, err)
+	}
+	if job, err := s.ClaimReconJob(ctx, "wsl"); err != nil || job == nil || job.ID != b {
+		t.Errorf("claim after release = %+v, %v; want job %d", job, err, b)
+	}
+
+	// Pausing the resumed running job updates the worker's paused set; a
+	// paused job can be canceled, and resuming a canceled one is refused.
+	if err := s.PauseReconJob(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CancelReconJob(ctx, a); err != nil {
+		t.Fatalf("cancel paused job: %v", err)
+	}
+	paused, err = s.ReconPausedJobs(ctx, "wsl")
+	if err != nil || !slices.Equal(paused, []int64{b}) {
+		t.Errorf("paused jobs after cancel = %v, %v; want [%d]", paused, err, b)
+	}
+	if err := s.ResumeReconJob(ctx, a); !errors.Is(err, ErrReconNotPaused) {
+		t.Errorf("resume canceled job = %v; want ErrReconNotPaused", err)
+	}
+	if err := s.ResumeReconJob(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if paused, err := s.ReconPausedJobs(ctx, "wsl"); err != nil || len(paused) != 0 {
+		t.Errorf("paused jobs after resume = %v, %v; want none", paused, err)
+	}
+	if job, err := s.ClaimReconJob(ctx, "wsl"); err != nil || job == nil || job.ID != b {
+		t.Errorf("claim resumed job = %+v, %v; want %d", job, err, b)
+	}
+	if err := s.CancelReconJob(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CancelReconJob(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if job, err := s.ClaimReconJob(ctx, "wsl"); err != nil || job == nil || job.ID != d {
+		t.Errorf("claim last queued job = %+v, %v; want %d", job, err, d)
+	}
+}
+
+// Pause all holds queued and running jobs, leaves finished and canceled
+// ones alone, and sets the stop request the worker sees. Resume all queues
+// canceled and paused jobs; Stop all cancels paused jobs too.
+func TestReconPauseAllCancelAndResume(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	s := newTestStore(t, func() time.Time { return now })
+	var pid int64
+	if err := s.Write(ctx, func(tx *Tx) error {
+		var err error
+		pid, err = tx.UpsertProgram(ctx, "fake", platform.Program{
+			Handle: "globex", Name: "Globex", URL: "https://globex.example/", State: "open"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(target string) int64 {
+		t.Helper()
+		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconTargetJob,
+			Target: target, Targets: []string{target}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	done := mk("done.globex.example")
+	if job, err := s.ClaimReconJob(ctx, "wsl"); err != nil || job == nil || job.ID != done {
+		t.Fatalf("claim done job = %+v, %v", job, err)
+	}
+	if _, err := s.CompleteReconJob(ctx, done, "wsl", "", "", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	canceled := mk("canceled.globex.example")
+	if err := s.CancelReconJob(ctx, canceled); err != nil {
+		t.Fatal(err)
+	}
+	paused := mk("paused.globex.example")
+	if err := s.PauseReconJob(ctx, paused); err != nil {
+		t.Fatal(err)
+	}
+	running := mk("running.globex.example")
+	if job, err := s.ClaimReconJob(ctx, "wsl"); err != nil || job == nil || job.ID != running {
+		t.Fatalf("claim running job = %+v, %v", job, err)
+	}
+	queued := mk("queued.globex.example")
+
+	if stopped, _, err := s.ReconControl(ctx); err != nil || stopped {
+		t.Fatalf("control before pause all = %v, %v", stopped, err)
+	}
+	if n, err := s.PauseReconJobs(ctx); err != nil || n != 2 {
+		t.Fatalf("pause all = %d, %v; want queued and running (2)", n, err)
+	}
+	if stopped, _, err := s.ReconControl(ctx); err != nil || !stopped {
+		t.Errorf("control after pause all = %v, %v; want stopped", stopped, err)
+	}
+	for _, tc := range []struct {
+		id   int64
+		want string
+	}{
+		{queued, ReconPaused}, {running, ReconPaused}, {paused, ReconPaused},
+		{canceled, ReconCanceled}, {done, ReconDone},
+	} {
+		j, err := s.ReconJob(ctx, tc.id)
+		if err != nil || j.Status != tc.want {
+			t.Errorf("job %d after pause all = %+v, %v; want %s", tc.id, j, err, tc.want)
+		}
+	}
+	if n, err := s.PauseReconJobs(ctx); err != nil || n != 0 {
+		t.Errorf("pause all again = %d, %v; want 0", n, err)
+	}
+
+	// Stop all cancels paused jobs as well as running/queued ones.
+	if n, err := s.CancelReconJobs(ctx); err != nil || n != 3 {
+		t.Fatalf("cancel all = %d, %v; want the three paused jobs", n, err)
+	}
+	if j, err := s.ReconJob(ctx, paused); err != nil || j.Status != ReconCanceled {
+		t.Errorf("paused job after cancel all = %+v, %v", j, err)
+	}
+	if err := s.ClearReconStop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Resume all queues every canceled and paused job, clearing run fields.
+	if n, err := s.ResumeReconJobs(ctx); err != nil || n != 4 {
+		t.Fatalf("resume all = %d, %v; want four canceled", n, err)
+	}
+	for _, id := range []int64{queued, running, paused, canceled} {
+		j, err := s.ReconJob(ctx, id)
+		if err != nil || j.Status != ReconQueued || j.Worker != "" || j.StartedAt != nil || j.FinishedAt != nil {
+			t.Errorf("job %d after resume all = %+v, %v; want queued clean", id, j, err)
+		}
+	}
+	if j, err := s.ReconJob(ctx, done); err != nil || j.Status != ReconDone {
+		t.Errorf("done job after resume all = %+v, %v; want still done", j, err)
+	}
+}
+
+// A paused job keeps a program active for duplicate and scheduled-run
+// checks, is never pruned, and shows in ActiveReconPrograms.
+func TestReconPausedIsActiveAndKept(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	s := newTestStore(t, func() time.Time { return now })
+	var pid int64
+	if err := s.Write(ctx, func(tx *Tx) error {
+		var err error
+		pid, err = tx.UpsertProgram(ctx, "fake", platform.Program{
+			Handle: "acme", Name: "Acme", URL: "https://acme.example/", State: "open"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconProgramJob, Targets: []string{"acme.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PauseReconJob(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := s.HasActiveReconJob(ctx, pid, ReconProgramJob, ""); err != nil || !active {
+		t.Errorf("paused job active = %v, %v; want true", active, err)
+	}
+	active, err := s.ActiveReconPrograms(ctx)
+	if err != nil || !active[pid] {
+		t.Errorf("active programs = %v, %v; want program %d", active, err, pid)
+	}
+	if err := s.PruneReconJobs(ctx, pid, 1); err != nil {
+		t.Fatal(err)
+	}
+	if j, err := s.ReconJob(ctx, id); err != nil || j.Status != ReconPaused {
+		t.Errorf("paused job after prune = %+v, %v; want kept paused", j, err)
+	}
+	// The paused job can still be edited by pause/resume without producing
+	// results, and canceling the last job releases the active guard.
+	if err := s.CancelReconJob(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := s.HasActiveReconJob(ctx, pid, ReconProgramJob, ""); err != nil || active {
+		t.Errorf("canceled job active = %v, %v; want false", active, err)
+	}
+	if active, err := s.ActiveReconPrograms(ctx); err != nil || active[pid] {
+		t.Errorf("active programs after cancel = %v, %v; want false", active, err)
 	}
 }

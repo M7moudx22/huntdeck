@@ -1,6 +1,6 @@
-// Recon: keeps queued and running jobs' status fresh while their page is
-// open. The worker updates HuntDeck, not the page; this asks the API for
-// each unfinished job's state and reloads once it has finished (so the
+// Recon: keeps queued, running and paused jobs' status fresh while their
+// page is open. The worker updates HuntDeck, not the page; this asks the API
+// for each unfinished job's state and reloads once it has finished (so the
 // results and the runs list appear). Finished rows are never polled, so a
 // page with done jobs doesn't reload in a loop. It does nothing on a
 // read-only copy or without JS.
@@ -11,7 +11,7 @@
   initCollapse();
   initControl();
 
-  const unfinished = new Set(["queued", "running"]);
+  const unfinished = new Set(["queued", "running", "paused"]);
   const terminal = new Set(["done", "failed", "canceled"]);
 
   const jobs = new Map();
@@ -149,8 +149,9 @@
         parallelChip.hidden = !q.parallel;
         if (q.parallel) parallelChip.textContent = q.parallel === 1 ? "one at a time" : nf.format(q.parallel) + " at a time";
       }
-      if (buttons.stop) buttons.stop.disabled = q.queued + q.running === 0;
-      if (buttons.resume) buttons.resume.disabled = !q.stopped && q.canceled === 0;
+      if (buttons.pause) buttons.pause.disabled = q.queued + q.running === 0;
+      if (buttons.stop) buttons.stop.disabled = q.queued + q.running + q.paused === 0;
+      if (buttons.resume) buttons.resume.disabled = !q.stopped && q.canceled === 0 && q.paused === 0;
       if (buttons.run) buttons.run.disabled = q.queueable === 0;
       if (buttons.purge) buttons.purge.disabled = Boolean(q.purge_pending);
       if (buttons.delete) buttons.delete.disabled = q.total === 0;

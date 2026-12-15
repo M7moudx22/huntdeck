@@ -147,7 +147,7 @@ func totalJobs(counts map[string]int) int {
 	return n
 }
 
-var reconStatuses = []string{store.ReconQueued, store.ReconRunning, store.ReconDone, store.ReconFailed, store.ReconCanceled}
+var reconStatuses = []string{store.ReconQueued, store.ReconRunning, store.ReconPaused, store.ReconDone, store.ReconFailed, store.ReconCanceled}
 
 func (s *server) reconWorkers(ctx context.Context) ([]reconWorkerView, bool, string, error) {
 	workers, err := s.Store.ReconWorkers(ctx)
@@ -509,7 +509,7 @@ func (s *server) reconStart(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// reconCancel stops a queued or running job.
+// reconCancel stops a queued, running or paused job.
 func (s *server) reconCancel(w http.ResponseWriter, r *http.Request) {
 	if s.ReadOnly {
 		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
@@ -536,6 +536,56 @@ func (s *server) reconCancel(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// reconPauseJob holds one queued or running job without canceling it.
+func (s *server) reconPauseJob(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
+		return
+	}
+	id, ok := parseID(r.PathValue("id"))
+	if !ok {
+		s.renderError(w, r, http.StatusNotFound, "No such recon job.")
+		return
+	}
+	err := s.Store.PauseReconJob(r.Context(), id)
+	switch {
+	case err == nil:
+		redirectRecon(w, r, "/recon/"+r.PathValue("id"), "msg=recon-paused-job")
+	case errors.Is(err, store.ErrReconNotRunning):
+		redirectRecon(w, r, "/recon/"+r.PathValue("id"), "err=recon-not-pauseable")
+	default:
+		s.serverError(w, r, err)
+	}
+}
+
+// reconResumeJob queues one paused job again.
+func (s *server) reconResumeJob(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
+		return
+	}
+	id, ok := parseID(r.PathValue("id"))
+	if !ok {
+		s.renderError(w, r, http.StatusNotFound, "No such recon job.")
+		return
+	}
+	err := s.Store.ResumeReconJob(r.Context(), id)
+	switch {
+	case err == nil:
+		// Resuming a job means "run it now", so it also releases a queue
+		// paused with Pause all; other paused jobs stay paused.
+		if err := s.Store.ClearReconStop(r.Context()); err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		redirectRecon(w, r, "/recon/"+r.PathValue("id"), "msg=recon-resumed-job")
+	case errors.Is(err, store.ErrReconNotPaused):
+		redirectRecon(w, r, "/recon/"+r.PathValue("id"), "err=recon-not-paused")
+	default:
+		s.serverError(w, r, err)
+	}
+}
+
 // reconControlJSON is what the Recon page's queue control panel reads while
 // the page is open: the counts behind its buttons and whether the queue is
 // stopped or a saved-file deletion is waiting, so they follow the worker
@@ -543,6 +593,7 @@ func (s *server) reconCancel(w http.ResponseWriter, r *http.Request) {
 type reconControlJSON struct {
 	Queued       int  `json:"queued"`
 	Running      int  `json:"running"`
+	Paused       int  `json:"paused"`
 	Done         int  `json:"done"`
 	Failed       int  `json:"failed"`
 	Canceled     int  `json:"canceled"`
@@ -592,7 +643,8 @@ func (s *server) reconControlState(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if err := json.NewEncoder(w).Encode(reconControlJSON{
 		Queued: counts[store.ReconQueued], Running: counts[store.ReconRunning],
-		Done: counts[store.ReconDone], Failed: counts[store.ReconFailed],
+		Paused: counts[store.ReconPaused],
+		Done:   counts[store.ReconDone], Failed: counts[store.ReconFailed],
 		Canceled: counts[store.ReconCanceled], Total: totalJobs(counts),
 		Queueable: queueable, Stopped: stopped, PurgePending: purge != "", Parallel: parallel, Online: online,
 	}); err != nil {
@@ -600,9 +652,9 @@ func (s *server) reconControlState(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// reconStopAll stops the queue: every queued and running job is canceled and
-// the worker is asked to pause. The canceled jobs stay listed, so Resume all
-// can put them back in the queue.
+// reconStopAll stops the queue: every queued, running and paused job is
+// canceled and the worker is asked to pause. The canceled jobs stay listed,
+// so Resume all can put them back in the queue.
 func (s *server) reconStopAll(w http.ResponseWriter, r *http.Request) {
 	if s.ReadOnly {
 		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
@@ -626,8 +678,25 @@ func (s *server) reconStopAll(w http.ResponseWriter, r *http.Request) {
 	redirectRecon(w, r, "/recon", "msg=recon-stopped")
 }
 
-// reconResumeAll puts every canceled job back in the queue and lets the
-// worker carry on.
+// reconPauseAll holds every queued and running job and asks the worker to
+// pause. Resume all puts them back in the queue.
+func (s *server) reconPauseAll(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly {
+		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")
+		return
+	}
+	n, err := s.Store.PauseReconJobs(r.Context())
+	if err != nil {
+		s.Log.Error("pause recon jobs", "err", err)
+		redirectRecon(w, r, "/recon", "err=recon-failed")
+		return
+	}
+	s.Log.Info("recon queue paused", "jobs", n)
+	redirectRecon(w, r, "/recon", "msg=recon-paused")
+}
+
+// reconResumeAll puts every canceled or paused job back in the queue and
+// lets the worker carry on.
 func (s *server) reconResumeAll(w http.ResponseWriter, r *http.Request) {
 	if s.ReadOnly {
 		s.renderError(w, r, http.StatusForbidden, "Recon is only on your own HuntDeck.")

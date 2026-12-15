@@ -1071,3 +1071,224 @@ func TestReconAgainAndStatusCounts(t *testing.T) {
 		t.Errorf("second run again = %q", got)
 	}
 }
+
+// Pause all and per-job pause/resume hold queued and running runs without
+// canceling them. A paused running job is reported to its worker's next
+// heartbeat, and releasing a batch requeues only jobs that worker still has
+// running; Stop all cancels paused jobs and Resume all requeues them.
+func TestReconPauseResumeFlow(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	if res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"all": {"1"}}, nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("queue all = %d", res.StatusCode)
+	}
+	var jobs []apiReconJob
+	for range 2 {
+		res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("claim = %d: %s", res.StatusCode, body)
+		}
+		var claim apiReconClaimJSON
+		if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+			t.Fatalf("claim = %s", body)
+		}
+		jobs = append(jobs, *claim.Job)
+	}
+	first, second := jobs[0], jobs[1]
+	id := func(j apiReconJob) string { return itoa(j.ID) }
+	status := func(jobID int64) string {
+		t.Helper()
+		_, body := doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs/"+itoa(jobID), nil)
+		var j apiReconJob
+		if err := json.Unmarshal([]byte(body), &j); err != nil {
+			t.Fatal(err)
+		}
+		return j.Status
+	}
+	heartbeat := func(name string) apiReconHeartbeatReplyJSON {
+		t.Helper()
+		res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/worker", apiReconHeartbeatJSON{Name: name})
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("heartbeat = %d: %s", res.StatusCode, body)
+		}
+		var reply apiReconHeartbeatReplyJSON
+		if err := json.Unmarshal([]byte(body), &reply); err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	control := func() reconControlJSON {
+		t.Helper()
+		_, body := doJSON(t, e, http.MethodGet, "/recon/control.json", nil)
+		var ctl reconControlJSON
+		if err := json.Unmarshal([]byte(body), &ctl); err != nil {
+			t.Fatal(err)
+		}
+		return ctl
+	}
+
+	// The Recon page and a program's Subdomains tab offer per-job pause for
+	// running jobs, and the job page offers Pause and Cancel.
+	_, page := e.do(c, http.MethodGet, "/recon", nil, nil)
+	for _, want := range []string{"Pause all", `data-recon-control-button="pause"`,
+		`action="/recon/` + id(first) + `/pause"`, `action="/recon/` + id(first) + `/cancel"`,
+		`data-recon-total="paused"`, `href="/recon?status=paused"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("Recon page lacks %q", want)
+		}
+	}
+	_, page = e.do(c, http.MethodGet, "/recon/"+id(first), nil, nil)
+	for _, want := range []string{`action="/recon/` + id(first) + `/pause"`, `action="/recon/` + id(first) + `/cancel"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("job page lacks %q", want)
+		}
+	}
+	_, page = e.do(c, http.MethodGet, "/programs/"+first.Program.Platform+"/"+first.Program.Handle+"?tab=subdomains", nil, nil)
+	if !strings.Contains(page, `action="/recon/`+id(first)+`/pause"`) {
+		t.Error("program Subdomains tab lacks the pause control")
+	}
+
+	// Pause one running job. Its worker learns about it on the heartbeat and
+	// the page offers Resume instead.
+	res, _ := e.do(c, http.MethodPost, "/recon/"+id(first)+"/pause", nil, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon/"+id(first)+"?msg=recon-paused-job" {
+		t.Fatalf("pause job = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	if got := status(first.ID); got != store.ReconPaused {
+		t.Fatalf("paused job status = %q", got)
+	}
+	_, page = e.do(c, http.MethodGet, "/recon/"+id(first), nil, nil)
+	for _, want := range []string{`action="/recon/` + id(first) + `/resume"`, "This run is paused"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("paused job page lacks %q", want)
+		}
+	}
+	if reply := heartbeat("wsl"); !slices.Equal(reply.PausedJobs, []int64{first.ID}) || reply.Stop {
+		t.Errorf("heartbeat after per-job pause = %+v; want paused [%d], not stopped", reply, first.ID)
+	}
+	if reply := heartbeat("other"); len(reply.PausedJobs) != 0 {
+		t.Errorf("other worker heartbeat = %+v; want no paused jobs", reply)
+	}
+	if res, _ := e.do(c, http.MethodPost, "/recon/"+id(first)+"/pause", nil, nil); res.Header.Get("Location") != "/recon/"+id(first)+"?err=recon-not-pauseable" {
+		t.Errorf("second pause = %q; want the not-pauseable message", res.Header.Get("Location"))
+	}
+
+	// Releasing the batch requeues only jobs that worker still has running;
+	// the paused job stays paused, and another worker can't release it.
+	if res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/release",
+		apiReconReleaseJSON{Worker: "other", IDs: []int64{first.ID, second.ID}}); res.StatusCode != http.StatusOK {
+		t.Fatalf("release by other = %d %s", res.StatusCode, body)
+	}
+	if got := status(second.ID); got != store.ReconRunning {
+		t.Errorf("second job after other worker release = %q; want running", got)
+	}
+	if res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/release",
+		apiReconReleaseJSON{Worker: "wsl", IDs: []int64{first.ID, second.ID}}); res.StatusCode != http.StatusOK {
+		t.Fatalf("release = %d %s", res.StatusCode, body)
+	}
+	if got := status(first.ID); got != store.ReconPaused {
+		t.Errorf("paused job after release = %q; want paused", got)
+	}
+	if got := status(second.ID); got != store.ReconQueued {
+		t.Errorf("running job after release = %q; want queued", got)
+	}
+	_, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	var claim apiReconClaimJSON
+	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil || claim.Job.ID != second.ID {
+		t.Fatalf("claim after release = %s; want job %d", body, second.ID)
+	}
+	if res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/release", apiReconReleaseJSON{}); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("release without worker = %d %s; want 400", res.StatusCode, body)
+	}
+
+	// Resuming one paused job queues it again and clears the paused set.
+	res, _ = e.do(c, http.MethodPost, "/recon/"+id(first)+"/resume", nil, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon/"+id(first)+"?msg=recon-resumed-job" {
+		t.Fatalf("resume job = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	if got := status(first.ID); got != store.ReconQueued {
+		t.Fatalf("resumed job status = %q; want queued", got)
+	}
+	if reply := heartbeat("wsl"); len(reply.PausedJobs) != 0 || reply.Stop {
+		t.Errorf("heartbeat after resume = %+v; want no paused jobs", reply)
+	}
+	if res, _ := e.do(c, http.MethodPost, "/recon/"+id(first)+"/resume", nil, nil); res.Header.Get("Location") != "/recon/"+id(first)+"?err=recon-not-paused" {
+		t.Errorf("second resume = %q; want the not-paused message", res.Header.Get("Location"))
+	}
+
+	// Pause all holds both the queued job and the running one, shows them
+	// under the paused filter, and reports the running one to the worker.
+	res, _ = e.do(c, http.MethodPost, "/recon/pause", nil, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?msg=recon-paused" {
+		t.Fatalf("pause all = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	for _, jobID := range []int64{first.ID, second.ID} {
+		if got := status(jobID); got != store.ReconPaused {
+			t.Errorf("job %d after pause all = %q; want paused", jobID, got)
+		}
+	}
+	if ctl := control(); ctl.Paused != 2 || ctl.Queued != 0 || ctl.Running != 0 || !ctl.Stopped {
+		t.Errorf("control after pause all = %+v; want two paused and stopped", ctl)
+	}
+	if reply := heartbeat("wsl"); !reply.Stop || !slices.Equal(reply.PausedJobs, []int64{second.ID}) {
+		t.Errorf("heartbeat after pause all = %+v; want stop with the running job paused", reply)
+	}
+	_, page = e.do(c, http.MethodGet, "/recon?status=paused", nil, nil)
+	if !strings.Contains(page, "Pause all") || !strings.Contains(page, `data-recon-total="paused"`) ||
+		!strings.Contains(page, id(first)) || !strings.Contains(page, id(second)) {
+		t.Error("paused filter lacks the paused jobs or controls")
+	}
+
+	// Stop all cancels paused jobs too; Resume all puts them back.
+	res, _ = e.do(c, http.MethodPost, "/recon/stop", nil, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?msg=recon-stopped" {
+		t.Fatalf("stop all = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	for _, jobID := range []int64{first.ID, second.ID} {
+		if got := status(jobID); got != store.ReconCanceled {
+			t.Errorf("job %d after stop all = %q; want canceled", jobID, got)
+		}
+	}
+	res, _ = e.do(c, http.MethodPost, "/recon/resume", nil, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?msg=recon-resumed" {
+		t.Fatalf("resume all = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	for _, jobID := range []int64{first.ID, second.ID} {
+		if got := status(jobID); got != store.ReconQueued {
+			t.Errorf("job %d after resume all = %q; want queued", jobID, got)
+		}
+	}
+	if reply := heartbeat("wsl"); reply.Stop {
+		t.Errorf("heartbeat after resume all still stops: %+v", reply)
+	}
+
+	// Resuming one paused job clears the global stop request; other paused
+	// jobs stay paused until resumed individually or by Resume all.
+	if res, _ := e.do(c, http.MethodPost, "/recon/pause", nil, nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("second pause all = %d", res.StatusCode)
+	}
+	if res, _ := e.do(c, http.MethodPost, "/recon/"+id(first)+"/resume", nil, nil); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("per-job resume while stopped = %d", res.StatusCode)
+	}
+	if ctl := control(); ctl.Queued != 1 || ctl.Paused != 1 || ctl.Stopped {
+		t.Errorf("control after per-job resume = %+v; want one queued, one paused, not stopped", ctl)
+	}
+	if got := status(first.ID); got != store.ReconQueued {
+		t.Errorf("resumed job = %q; want queued", got)
+	}
+	if got := status(second.ID); got != store.ReconPaused {
+		t.Errorf("other paused job = %q; want paused", got)
+	}
+
+	ro := newTestEnv(t, func(d *Deps) { d.ReadOnly = true })
+	for _, path := range []string{"/recon/pause", "/recon/" + id(first) + "/pause", "/recon/" + id(first) + "/resume"} {
+		if res, _ := ro.do(ro.client(), http.MethodPost, path, nil, nil); res.StatusCode != http.StatusNotFound {
+			t.Errorf("read-only %s = %d; want 404", path, res.StatusCode)
+		}
+	}
+	if res, _ := doJSON(t, ro, http.MethodPost, "/api/v1/recon/jobs/release",
+		apiReconReleaseJSON{Worker: "wsl", IDs: []int64{1}}); res.StatusCode != http.StatusNotFound {
+		t.Errorf("read-only release API = %d; want 404", res.StatusCode)
+	}
+}

@@ -76,16 +76,23 @@ type apiReconHeartbeatJSON struct {
 }
 
 // apiReconHeartbeatReplyJSON tells a worker what to do next: pause before
-// its next job while the queue is stopped, and delete its saved output when
-// the Recon page asks for it (purge carries the request's token).
+// its next job while the queue is stopped, end the job that was paused
+// individually, and delete its saved output when the Recon page asks for it
+// (purge carries the request's token).
 type apiReconHeartbeatReplyJSON struct {
-	Status string `json:"status"`
-	Stop   bool   `json:"stop"`
-	Purge  string `json:"purge,omitempty"`
+	Status     string  `json:"status"`
+	Stop       bool    `json:"stop"`
+	PausedJobs []int64 `json:"paused_jobs,omitempty"`
+	Purge      string  `json:"purge,omitempty"`
 }
 
 type apiReconClaimRequest struct {
 	Worker string `json:"worker"`
+}
+
+type apiReconReleaseJSON struct {
+	Worker string  `json:"worker"`
+	IDs    []int64 `json:"ids"`
 }
 
 func reconJobJSON(j store.ReconJob) apiReconJob {
@@ -210,7 +217,7 @@ func (s *server) apiReconJobs(w http.ResponseWriter, r *http.Request) {
 	f := store.ReconJobFilter{Status: q.Get("status"), Limit: clampInt(q.Get("limit"), 50, 1, 200),
 		Offset: clampInt(q.Get("offset"), 0, 0, 1<<30)}
 	if f.Status != "" && !slices.Contains(reconStatuses, f.Status) {
-		writeJSONError(w, http.StatusBadRequest, "status must be queued, running, done, failed or canceled.")
+		writeJSONError(w, http.StatusBadRequest, "status must be queued, running, paused, done, failed or canceled.")
 		return
 	}
 	if key, ok := parseReconKey(q.Get("program")); ok {
@@ -314,7 +321,7 @@ func (s *server) apiReconComplete(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "No such recon job.")
 		return
 	case errors.Is(err, store.ErrReconNotRunning):
-		writeJSONError(w, http.StatusConflict, "That job isn't running any more (finished, failed or canceled).")
+		writeJSONError(w, http.StatusConflict, "That job isn't queued or running any more (paused, finished, failed or canceled).")
 		return
 	case err != nil:
 		s.apiServerError(w, r, err)
@@ -350,7 +357,7 @@ func (s *server) apiReconFail(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "No such recon job.")
 		return
 	case errors.Is(err, store.ErrReconNotRunning):
-		writeJSONError(w, http.StatusConflict, "That job isn't running any more (finished, failed or canceled).")
+		writeJSONError(w, http.StatusConflict, "That job isn't queued or running any more (paused, finished, failed or canceled).")
 		return
 	case err != nil:
 		s.apiServerError(w, r, err)
@@ -363,6 +370,29 @@ func (s *server) apiReconFail(w http.ResponseWriter, r *http.Request) {
 	}
 	s.pruneReconRuns(r.Context(), j.ProgramID)
 	writeJSON(w, http.StatusOK, reconJobJSON(*j))
+}
+
+// apiReconRelease returns a batch's still-running jobs to the queue after a
+// per-job pause ends the worker's batch. Paused jobs stay paused.
+func (s *server) apiReconRelease(w http.ResponseWriter, r *http.Request) {
+	if !s.reconAPI(w) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	var in apiReconReleaseJSON
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || strings.TrimSpace(in.Worker) == "" {
+		writeJSONError(w, http.StatusBadRequest, "The body must be JSON with worker and ids.")
+		return
+	}
+	if len(in.IDs) > 1000 {
+		writeJSONError(w, http.StatusBadRequest, "At most 1000 jobs at once.")
+		return
+	}
+	if _, err := s.Store.ReleaseReconJobs(r.Context(), strings.TrimSpace(in.Worker), in.IDs); err != nil {
+		s.apiServerError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiOKJSON{Status: "ok"})
 }
 
 // apiReconHeartbeat records a worker and where it writes.
@@ -408,7 +438,13 @@ func (s *server) apiReconHeartbeat(w http.ResponseWriter, r *http.Request) {
 		s.apiServerError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, apiReconHeartbeatReplyJSON{Status: "ok", Stop: stopped, Purge: purge})
+	pausedJobs, err := s.Store.ReconPausedJobs(r.Context(), strings.TrimSpace(in.Name))
+	if err != nil {
+		s.apiServerError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiReconHeartbeatReplyJSON{Status: "ok", Stop: stopped,
+		PausedJobs: pausedJobs, Purge: purge})
 }
 
 // apiReconWorkers lists the workers and whether any is online.

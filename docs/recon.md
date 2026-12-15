@@ -48,10 +48,12 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   in-scope assets before a job is made. An out-of-scope host, or a host that
   names nothing the program lists, is refused.
 - **Queue control.** The Recon page's **Queue control** panel shows how many
-  jobs are queued, running, done, failed and canceled, and offers:
-  **Stop all** (cancels every queued and running job and asks the worker to
-  pause after the request it is on), **Resume all** (puts the canceled jobs
-  back in the queue and lets the worker carry on), **Run all programs** (one
+  jobs are queued, running, paused, done, failed and canceled, and offers:
+  **Pause all** (holds every queued and running job without canceling it and
+  stops the worker's current work; **Resume all** puts them back in the
+  queue), **Stop all** (cancels every queued, running and paused job and stops
+  the worker), **Resume all** (puts canceled and paused jobs back in the queue
+  and lets the worker carry on), **Run all programs** (one
   whole-program job per program with something in scope, handed to the worker
   ten programs at a time until the list drains, so they are enumerated and
   probed in one batch; clicking it again while the list is queued changes the
@@ -61,12 +63,21 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   (asks the worker to delete its screenshots and responses; HuntDeck mounts
   that directory read-only, so the worker does it when it next checks in or
   when its current run ends). Queueing a program also resumes a stopped
-  queue, so a click means "run this now". The stop and delete requests travel
-  through the worker's next heartbeat, so a worker that is offline acts on
-  them as soon as it comes back, and no extra port or service is needed. The
-  panel updates itself while the page is open: its counts follow the queue and
-  an action that wouldn't do anything right now (**Stop all** with nothing
-  queued, **Resume all** with nothing canceled and the queue running) is
+  queue, so a click means "run this now". Each queued or running job also has
+  a small **pause** button on the Recon page, a program's Subdomains tab and
+  its own page; a paused job has a **resume** button in its place. Resuming
+  one job puts just that job back in the queue and releases a Pause all stop
+  request, leaving other paused jobs paused. The stop, pause, resume and delete
+  requests travel through the worker's next heartbeat, so a worker that is
+  offline acts on them as soon as it comes back, and no extra port or service
+  is needed. The heartbeat also lists the worker's paused jobs
+  (`paused_jobs`), so it ends work on an individually paused run and a new
+  `POST /api/v1/recon/jobs/release` returns the batch's other running jobs to
+  the queue. The panel updates itself while the page is open: its counts
+  follow the queue and
+  an action that wouldn't do anything right now (**Pause all** with nothing
+  queued or running, **Stop all** with nothing queued, running or paused,
+  **Resume all** with nothing canceled or paused and the queue running) is
   greyed out, so the buttons always match the state the worker is in. Each
   count is also a button that filters the jobs below, and a ticker says when
   the panel last read the queue, so it is clear the counts are live even while
@@ -82,10 +93,10 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   findings and the HTTP probe's pictures get refreshed without a click. Set
   it to `0` to only queue runs by hand. Programs you never ran, ignored
   programs, programs whose last run is recent, and programs with a job
-  already queued or running are left alone; queue a program once by hand to
-  add it to the refresh.
+  already queued, running or paused are left alone; queue a program once by
+  hand to add it to the refresh.
 
-A job already queued or running for the same program and target is skipped,
+A job already queued, running or paused for the same program and target is skipped,
 so a second click doesn't run subfinder twice. When a run finishes, the
 worker also probes what it found over HTTP with httpx (see below), together
 with the URLs, domains and IPs the job lists for probing.
@@ -115,7 +126,8 @@ HuntDeck: the Recon page shows it online, and queued jobs go to it.
 | `HUNTDECK_SUBFINDER_TIMEOUT` | `3600` | Seconds before a run is killed |
 | `HUNTDECK_SUBFINDER_CHUNK` | `50` | Domains per subfinder run; a program with more is split into chunks that each get the timeout (`0` = never split) |
 | `HUNTDECK_HTTPX_ARGS` | see below | Arguments for every probe |
-| `HUNTDECK_HTTPX_TIMEOUT` | `3600` | Seconds before a probe is killed |
+| `HUNTDECK_HTTPX_TIMEOUT` | `3600` | Seconds before a probe chunk is killed |
+| `HUNTDECK_HTTPX_CHUNK` | `50` | Hosts per httpx run; a longer list is split into chunks that each get the timeout and their outputs are merged (`0` = never split) |
 | `HUNTDECK_HTTPX_SHOT_ARGS` | see below | Arguments for the screenshot pass |
 | `HUNTDECK_HTTPX_SHOT_TIMEOUT` | `0` | Seconds before the screenshot pass is stopped; `0` captures every host, however long it takes |
 | `HUNTDECK_HTTPX_SHOT_JOBS` | `4` | Serial screenshot runs working at once; each needs its own headless Chrome |
@@ -192,9 +204,15 @@ httpx -td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location \
 ```
 
 The combined host list (found subdomains, direct probe targets, the addresses
-of every IP range and the URLs of wildcard-host patterns) goes in with `-l`.
-In a batch, every host the whole batch found or lists goes into one `-l` list,
-and the answers are split back to each program. An IPv6 range larger than 4,096
+of every IP range and the URLs of wildcard-host patterns) is split into
+chunks of `HUNTDECK_HTTPX_CHUNK` (50 hosts by default; `0` puts the whole list
+in one run). Each chunk gets its own `-l` list, run and timeout, and the
+chunks' text and JSON outputs are merged into the run's files, so one large
+host list can't use up a single timeout while holding useful partial output.
+In a batch, every host the whole batch found or lists goes into the same
+chunked list, and the answers are split back to each program; a chunk timeout
+keeps the lines already written instead of surfacing a whole-probe timeout
+when there is useful output to keep. An IPv6 range larger than 4,096
 addresses isn't expanded (its first addresses are mostly reserved space, so
 probing them would be noise), and the job's log says which ranges were left
 out. The
@@ -295,9 +313,11 @@ from what it copied, so the page finds each host's response.
   to `id -g` if yours differs). Some pages can't be screenshotted at all (a
   CDN whose TLS settings headless Chrome refuses, for instance); those ports
   simply show no preview.
-- **Failure:** a probe that fails (httpx missing, a timeout) doesn't fail the
-  run: its subdomains are still saved, and the job page says why the probe
-  didn't finish. `HUNTDECK_HTTPX=off` skips probing entirely.
+- **Failure:** a probe that fails (httpx missing, a timeout with no useful
+  output) doesn't fail the run: its subdomains are still saved, and the job
+  page says why the probe didn't finish. A timeout that already wrote useful
+  output keeps that output and doesn't show the run as timed out.
+  `HUNTDECK_HTTPX=off` skips probing entirely.
 
 ### Where results are saved
 
@@ -377,8 +397,10 @@ at the same time, so no page is left pointing at a file that has gone.
   save them.
 - **API**: `GET /api/v1/recon/jobs`, `GET /api/v1/recon/jobs/{id}`,
   `POST /api/v1/recon/jobs` (queue), and the worker's
-  `POST /api/v1/recon/jobs/claim`, `…/{id}/complete`, `…/{id}/fail`,
-  `POST /api/v1/recon/worker` (heartbeat) and `GET /api/v1/recon/worker`.
+  `POST /api/v1/recon/jobs/claim`, `…/jobs/release` (return a paused batch's
+  other running jobs to the queue), `…/{id}/complete`, `…/{id}/fail`,
+  `POST /api/v1/recon/worker` (heartbeat, whose `paused_jobs` list names the
+  worker's individually paused jobs) and `GET /api/v1/recon/worker`.
   The API page (`/api`) documents them all.
 
 Results are yours, not public data: HuntDeck never puts them in seeds, and a

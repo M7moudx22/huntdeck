@@ -18,6 +18,7 @@ import (
 const (
 	ReconQueued   = "queued"
 	ReconRunning  = "running"
+	ReconPaused   = "paused"
 	ReconDone     = "done"
 	ReconFailed   = "failed"
 	ReconCanceled = "canceled"
@@ -30,9 +31,12 @@ const (
 	ReconTargetJob  = "target"
 )
 
-// ErrReconNotRunning means a job isn't queued or running any more: it
-// finished, failed or was canceled.
+// ErrReconNotRunning means a job doesn't accept the action in its current
+// state: it finished, failed, was canceled or is paused where running is required.
 var ErrReconNotRunning = errors.New("recon job isn't running")
+
+// ErrReconNotPaused means a job wasn't paused when resuming it.
+var ErrReconNotPaused = errors.New("recon job isn't paused")
 
 // reconStaleAfter is how long a running job may go without completing
 // before another claim puts it back in the queue (a worker that died).
@@ -356,7 +360,7 @@ func (s *Store) HasActiveReconJob(ctx context.Context, programID int64, kind, ta
 	var n int
 	err := s.db.R.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM recon_jobs
-		WHERE program_id = ? AND kind = ? AND target = ? AND status IN ('queued', 'running')`,
+		WHERE program_id = ? AND kind = ? AND target = ? AND status IN ('queued', 'running', 'paused')`,
 		programID, kind, target).Scan(&n)
 	return n > 0, err
 }
@@ -534,11 +538,11 @@ func (s *Store) FailReconJob(ctx context.Context, id int64, worker, msg string) 
 	return nil
 }
 
-// CancelReconJob stops a queued or running job.
+// CancelReconJob stops a queued, running or paused job.
 func (s *Store) CancelReconJob(ctx context.Context, id int64) error {
 	res, err := s.db.W.ExecContext(ctx, `
 		UPDATE recon_jobs SET status = 'canceled', finished_at = ?, error = 'canceled'
-		WHERE id = ? AND status IN ('queued', 'running')`, ts(s.Now()), id)
+		WHERE id = ? AND status IN ('queued', 'running', 'paused')`, ts(s.Now()), id)
 	if err != nil {
 		return fmt.Errorf("cancel recon job: %w", err)
 	}
@@ -550,14 +554,114 @@ func (s *Store) CancelReconJob(ctx context.Context, id int64) error {
 	return nil
 }
 
-// CancelReconJobs stops every queued or running job, for the Recon page's
-// Stop all button, and returns how many it canceled.
+// PauseReconJob holds one queued or running job without canceling it. A
+// running job asks its worker to stop through the worker's next heartbeat.
+func (s *Store) PauseReconJob(ctx context.Context, id int64) error {
+	res, err := s.db.W.ExecContext(ctx, `
+		UPDATE recon_jobs SET status = 'paused'
+		WHERE id = ? AND status IN ('queued', 'running')`, id)
+	if err != nil {
+		return fmt.Errorf("pause recon job: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrReconNotRunning
+	}
+	return nil
+}
+
+// ResumeReconJob queues one paused job again.
+func (s *Store) ResumeReconJob(ctx context.Context, id int64) error {
+	res, err := s.db.W.ExecContext(ctx, `
+		UPDATE recon_jobs SET status = 'queued', started_at = NULL, finished_at = NULL,
+			worker = '', error = ''
+		WHERE id = ? AND status = 'paused'`, id)
+	if err != nil {
+		return fmt.Errorf("resume recon job: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrReconNotPaused
+	}
+	return nil
+}
+
+// PauseReconJobs pauses every queued and running job, for the Recon page's
+// Pause all button, asks the worker to stop, and returns how many jobs it
+// paused. Resume all puts them back in the queue.
+func (s *Store) PauseReconJobs(ctx context.Context) (int, error) {
+	var n int64
+	err := s.Write(ctx, func(t *Tx) error {
+		if err := t.PutSetting(ctx, reconStopSetting, t.now); err != nil {
+			return err
+		}
+		res, err := t.tx.ExecContext(ctx, `
+			UPDATE recon_jobs SET status = 'paused'
+			WHERE status IN ('queued', 'running')`)
+		if err != nil {
+			return fmt.Errorf("pause recon jobs: %w", err)
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
+	return int(n), err
+}
+
+// ReconPausedJobs returns the paused jobs claimed by a worker, so its
+// heartbeat can end the work it is doing on a per-job pause.
+func (s *Store) ReconPausedJobs(ctx context.Context, worker string) ([]int64, error) {
+	rows, err := s.db.R.QueryContext(ctx, `
+		SELECT id FROM recon_jobs WHERE worker = ? AND status = 'paused' ORDER BY id`, worker)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ReleaseReconJobs puts the given jobs claimed by a worker back in the
+// queue when a per-job pause ends its batch. Paused jobs stay paused; only
+// jobs still running under that worker are returned.
+func (s *Store) ReleaseReconJobs(ctx context.Context, worker string, ids []int64) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	marks := make([]string, len(ids))
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, worker)
+	for i, id := range ids {
+		marks[i] = "?"
+		args = append(args, id)
+	}
+	res, err := s.db.W.ExecContext(ctx, `
+		UPDATE recon_jobs SET status = 'queued', started_at = NULL, finished_at = NULL,
+			worker = '', error = ''
+		WHERE worker = ? AND status = 'running' AND id IN (`+strings.Join(marks, ", ")+`)`, args...)
+	if err != nil {
+		return 0, fmt.Errorf("release recon jobs: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
+// CancelReconJobs stops every queued, running or paused job, for the Recon
+// page's Stop all button, and returns how many it canceled.
 func (s *Store) CancelReconJobs(ctx context.Context) (int, error) {
 	var n int64
 	err := s.Write(ctx, func(t *Tx) error {
 		res, err := t.tx.ExecContext(ctx, `
 			UPDATE recon_jobs SET status = 'canceled', finished_at = ?, error = 'stopped'
-			WHERE status IN ('queued', 'running')`, t.now)
+			WHERE status IN ('queued', 'running', 'paused')`, t.now)
 		if err != nil {
 			return fmt.Errorf("cancel recon jobs: %w", err)
 		}
@@ -567,16 +671,16 @@ func (s *Store) CancelReconJobs(ctx context.Context) (int, error) {
 	return int(n), err
 }
 
-// ResumeReconJobs puts every canceled job back in the queue, for the Recon
-// page's Resume all button, and returns how many it resumed. Jobs that
-// finished, failed or are already waiting are left as they are.
+// ResumeReconJobs puts every canceled or paused job back in the queue, for
+// the Recon page's Resume all button, and returns how many it resumed. Jobs
+// that finished, failed or are already waiting are left as they are.
 func (s *Store) ResumeReconJobs(ctx context.Context) (int, error) {
 	var n int64
 	err := s.Write(ctx, func(t *Tx) error {
 		res, err := t.tx.ExecContext(ctx, `
 			UPDATE recon_jobs SET status = 'queued', started_at = NULL, finished_at = NULL,
 				worker = '', error = ''
-			WHERE status = 'canceled'`)
+			WHERE status IN ('canceled', 'paused')`)
 		if err != nil {
 			return fmt.Errorf("resume recon jobs: %w", err)
 		}
@@ -738,8 +842,8 @@ func (s *Store) ResetRecon(ctx context.Context) (int, error) {
 }
 
 // PruneReconJobs keeps a program's newest keep finished runs and removes the
-// rest, with their results and probe lines. Queued and running jobs are never
-// removed; keep <= 0 keeps everything. It runs after a run finishes so the
+// rest, with their results and probe lines. Queued, running and paused jobs
+// are never removed; keep <= 0 keeps everything. It runs after a run finishes so the
 // jobs list matches the files the worker kept on disk, and old run pages
 // can't show the current run's screenshots. Findings stay; a finding whose
 // last run was removed no longer points at it (last_job_id 0).
@@ -750,10 +854,10 @@ func (s *Store) PruneReconJobs(ctx context.Context, programID int64, keep int) e
 	return s.Write(ctx, func(t *Tx) error {
 		if _, err := t.tx.ExecContext(ctx, `
 			DELETE FROM recon_jobs
-			WHERE program_id = ? AND status NOT IN ('queued', 'running')
+			WHERE program_id = ? AND status NOT IN ('queued', 'running', 'paused')
 				AND id NOT IN (
 					SELECT id FROM recon_jobs
-					WHERE program_id = ? AND status NOT IN ('queued', 'running')
+					WHERE program_id = ? AND status NOT IN ('queued', 'running', 'paused')
 					ORDER BY requested_at DESC, id DESC LIMIT ?
 				)`, programID, programID, keep); err != nil {
 			return fmt.Errorf("prune recon runs: %w", err)
@@ -1273,7 +1377,7 @@ func (s *Store) ReconScopes(ctx context.Context, q string) ([]ReconScopeProgram,
 func (s *Store) ActiveReconPrograms(ctx context.Context) (map[int64]bool, error) {
 	rows, err := s.db.R.QueryContext(ctx, `
 		SELECT DISTINCT program_id FROM recon_jobs
-		WHERE kind = ? AND status IN ('queued', 'running')`, ReconProgramJob)
+		WHERE kind = ? AND status IN ('queued', 'running', 'paused')`, ReconProgramJob)
 	if err != nil {
 		return nil, err
 	}
@@ -1305,7 +1409,7 @@ func (s *Store) ReconProgramsDue(ctx context.Context, before time.Time) ([]Progr
 					AND t.kind IN ('wildcard', 'domain', 'url') AND (t.host <> '' OR t.apex <> ''))
 			AND EXISTS (SELECT 1 FROM recon_jobs j WHERE j.program_id = p.id AND j.status = 'done')
 			AND NOT EXISTS (SELECT 1 FROM recon_jobs j
-				WHERE j.program_id = p.id AND j.status IN ('queued', 'running'))
+				WHERE j.program_id = p.id AND j.status IN ('queued', 'running', 'paused'))
 			AND NOT EXISTS (SELECT 1 FROM recon_jobs j
 				WHERE j.program_id = p.id AND j.requested_at >= ?)
 		ORDER BY p.id`, ts(before))

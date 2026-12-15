@@ -3696,7 +3696,7 @@
         ],
         "operationId": "createReconJobs",
         "summary": "Queue reconnaissance",
-        "description": "Queues one run per named program: its wildcard assets are enumerated with subfinder, and every in-scope URL, domain and IP is probed with httpx as listed. With target and kind, only that target runs: a wildcard is enumerated, a URL, domain or IP is probed. Only targets derived from the program's in-scope assets are accepted; a job already queued or running for the same program and target is skipped. A subfinder worker on your machine takes the jobs.",
+        "description": "Queues one run per named program: its wildcard assets are enumerated with subfinder, and every in-scope URL, domain and IP is probed with httpx as listed. With target and kind, only that target runs: a wildcard is enumerated, a URL, domain or IP is probed. Only targets derived from the program's in-scope assets are accepted; a job already queued, running or paused for the same program and target is skipped. A subfinder worker on your machine takes the jobs.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3767,6 +3767,7 @@
               "enum": [
                 "queued",
                 "running",
+                "paused",
                 "done",
                 "failed",
                 "canceled"
@@ -3964,6 +3965,68 @@
         }
       }
     },
+    "/api/v1/recon/jobs/release": {
+      "post": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "releaseReconJobs",
+        "summary": "Return a batch's jobs to the queue",
+        "description": "Returns the named jobs still running under this worker to the queue, after an individual pause ended the worker's batch. Paused, finished, failed and canceled jobs are left as they are.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "worker": "wsl",
+                "ids": [
+                  12,
+                  13
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Requeued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OK"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No worker, too many ids, or a body that isn't JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
     "/api/v1/recon/jobs/{id}/complete": {
       "post": {
         "tags": [
@@ -4060,7 +4123,7 @@
             }
           },
           "409": {
-            "description": "The job isn't running any more (finished, failed or canceled).",
+            "description": "The job isn't queued or running any more (paused, finished, failed or canceled).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4151,7 +4214,7 @@
             }
           },
           "409": {
-            "description": "The job isn't queued or running any more.",
+            "description": "The job isn't queued or running any more (paused, finished, failed or canceled).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4173,7 +4236,7 @@
         ],
         "operationId": "reconHeartbeat",
         "summary": "Worker heartbeat",
-        "description": "Records a worker's name, version, subfinder path, output directory and the job it is running, so the Recon page can show it online. A newly started worker sends `restarted: true`, which puts any job still running under its name (left by the previous, now-gone process) back in the queue. The answer tells the worker whether the queue is stopped (`stop`, so it pauses before its next job) and names a pending request to delete its saved output (`purge`); a worker reports the request it carried out with `purged`, which clears it.",
+        "description": "Records a worker's name, version, subfinder path, output directory and the job it is running, so the Recon page can show it online. A newly started worker sends `restarted: true`, which puts any job still running under its name (left by the previous, now-gone process) back in the queue. The answer tells the worker whether the queue is stopped (`stop`, so it pauses before its next job), which of its jobs were paused individually (`paused_jobs`, so it ends that work), and names a pending request to delete its saved output (`purge`); a worker reports the request it carried out with `purged`, which clears it.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4195,7 +4258,7 @@
         },
         "responses": {
           "200": {
-            "description": "Recorded; stop asks the worker to pause, purge names saved output to delete.",
+            "description": "Recorded; stop asks the worker to pause, paused_jobs lists its paused jobs, purge names saved output to delete.",
             "content": {
               "application/json": {
                 "schema": {

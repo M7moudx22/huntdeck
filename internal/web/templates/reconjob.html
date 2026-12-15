@@ -24,13 +24,14 @@
   </dl>
   {{with .Job.Error}}<p class="flash err" role="alert">{{.}}</p>{{end}}
   <div class="recon-actions">
-    {{if or (eq .Job.Status "queued") (eq .Job.Status "running")}}<form method="post" action="/recon/{{.Job.ID}}/cancel"><button type="submit" class="button secondary small"><svg class="i"><use href="#i-ban"/></svg>Cancel</button></form>{{end}}
+    {{if or (eq .Job.Status "queued") (eq .Job.Status "running")}}<form method="post" action="/recon/{{.Job.ID}}/pause"><button type="submit" class="button secondary small"><svg class="i"><use href="#i-pause"/></svg>Pause</button></form>
+    <form method="post" action="/recon/{{.Job.ID}}/cancel"><button type="submit" class="button secondary small"><svg class="i"><use href="#i-ban"/></svg>Cancel</button></form>{{else if eq .Job.Status "paused"}}<form method="post" action="/recon/{{.Job.ID}}/resume"><button type="submit" class="button secondary small"><svg class="i"><use href="#i-play"/></svg>Resume</button></form>{{end}}
     {{if .Total}}<a class="button secondary small" href="{{.DownloadURL}}"><svg class="i"><use href="#i-download"/></svg>Download .txt</a>{{end}}
     <a class="button secondary small" href="/programs/{{.Job.Program.Platform}}/{{.Job.Program.Handle}}?tab=subdomains">All subdomains of the program</a>
   </div>
 </section>
 
-<section class="panel recon-output" id="results"{{if or (eq .Job.Status "queued") (eq .Job.Status "running")}} data-recon-live="{{.Job.ID}}"{{end}} data-recon-output="{{.Job.ID}}" data-recon-start="{{if or .ProbeQuery .RespQuery}}probe{{else}}subdomains{{end}}">
+<section class="panel recon-output" id="results"{{if or (eq .Job.Status "queued") (eq .Job.Status "running") (eq .Job.Status "paused")}} data-recon-live="{{.Job.ID}}"{{end}} data-recon-output="{{.Job.ID}}" data-recon-start="{{if or .ProbeQuery .RespQuery}}probe{{else}}subdomains{{end}}">
   <div class="panel-head"><h2>Results</h2>
     <div class="recon-tabs" role="tablist" aria-label="Results view">
       <button type="button" role="tab" id="tab-subdomains" aria-controls="subdomains" aria-selected="true" data-recon-tab="subdomains">Subdomain <span class="count">{{num .Total}}</span></button>
@@ -55,6 +56,7 @@
   {{template "pager" .Pager}}
   {{else if .Pager.Beyond}}{{template "past-end" .Pager}}
   {{else if eq .Job.Status "queued"}}<div class="empty-state small">Waiting for a worker to take the job.</div>
+  {{else if eq .Job.Status "paused"}}<div class="empty-state small">This run is paused. Resume it from the buttons above to put it back in the queue.</div>
   {{else if eq .Job.Status "running"}}<div class="empty-state small">The worker is running subfinder now. This page updates when the job finishes.</div>
   {{else if eq .Job.Status "failed"}}<div class="empty-state small">The run failed; the reason is above.</div>
   {{else}}<div class="empty-state small">This run found no subdomains.</div>{{end}}
