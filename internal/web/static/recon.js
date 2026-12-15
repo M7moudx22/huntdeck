@@ -156,7 +156,7 @@
       if (buttons.purge) buttons.purge.disabled = Boolean(q.purge_pending);
       if (buttons.delete) buttons.delete.disabled = q.total === 0;
       if (runForm && q.queueable !== undefined) {
-        const pace = !q.parallel ? "ten at a time"
+        const pace = !q.parallel ? "25 at a time"
           : q.parallel === 1 ? "one at a time" : nf.format(q.parallel) + " at a time";
         runForm.dataset.confirm = "Queue a whole-program run for all " + nf.format(q.queueable) +
           " programs that have something in scope? The worker runs them " + pace + ".";

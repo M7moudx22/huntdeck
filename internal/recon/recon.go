@@ -19,17 +19,19 @@ import (
 )
 
 // MaxDomainsPerJob bounds the target list handed to one subfinder run.
-// -all asks every source, so a thousand domains in one job already takes a
-// long time.
-const MaxDomainsPerJob = 1000
+// Chunked workers split a larger list and run chunks in parallel, so this
+// leaves room for the largest scopes without letting one job balloon.
+const MaxDomainsPerJob = 10000
 
-// MaxResults bounds how many lines a worker may upload for one job.
-const MaxResults = 200000
+// MaxResults bounds how many lines a worker may upload for one job. It is a
+// safety bound, well above what any real scope has found in a single run.
+const MaxResults = 1000000
 
 // MaxProbeLines and MaxProbeLine bound httpx's output kept for one job:
-// enough for a large program, small enough for the database and the page.
+// high enough to keep a large program's whole probe without dropping the
+// tail, while still bounding what one upload can store.
 const (
-	MaxProbeLines = 20000
+	MaxProbeLines = 200000
 	MaxProbeLine  = 4000
 )
 
@@ -134,7 +136,7 @@ func Enumerate(targets []scope.Target) []string {
 // program's scope. It's above the largest real scope HuntDeck has seen (some
 // ten thousand entries); a larger list would only make a job's claim and
 // upload unwieldy.
-const MaxProbeTargets = 50000
+const MaxProbeTargets = 200000
 
 // ProbePattern is a URL asset whose host is a wildcard, such as
 // "https://*.ui.com/distributors/": its path belongs on every host

@@ -401,7 +401,7 @@ func (s *Store) ClaimReconJob(ctx context.Context, worker string) (*ReconJob, er
 			return fmt.Errorf("requeue stale recon jobs: %w", err)
 		}
 		// Run all programs queues one job per program and hands out up to
-		// parallel of them at once (ten, unless the old one-at-a-time
+		// parallel of them at once (twenty-five, unless the old serial
 		// switch is still set): while that many run, every claim answers
 		// "nothing", so a worker's batch stops there.
 		parallel, err := readReconParallel(ctx, t.tx)
@@ -724,7 +724,7 @@ func (s *Store) ClearReconStop(ctx context.Context) error {
 // reconParallelSetting is how many whole-program jobs Run all programs hands
 // the worker at once; the queue clears it once the list has drained.
 // reconSerialSetting is the old switch Run all programs set before it batched;
-// it is read as the same ten-per-batch pace so an install that upgrades
+// it is read as the same 25-per-batch pace so an install that upgrades
 // mid-queue keeps moving, and is dropped when the queue drains.
 const (
 	reconParallelSetting = "recon.parallel"
@@ -732,7 +732,7 @@ const (
 )
 
 // readReconParallel is the claim's view of the run-all pace: the parallel
-// setting when set, else ten for the old serial switch, else 0 (no cap).
+// setting when set, else twenty-five for the old serial switch, else 0.
 func readReconParallel(ctx context.Context, tx *sql.Tx) (int, error) {
 	var parallel sql.NullInt64
 	err := tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?`,
@@ -757,12 +757,13 @@ func readReconParallel(ctx context.Context, tx *sql.Tx) (int, error) {
 }
 
 // defaultReconParallel is how many programs Run all programs hands out at a
-// time unless it is told otherwise.
-const defaultReconParallel = 10
+// time unless it is told otherwise. It matches the worker's batch size so a
+// queue drains in full batches rather than stopping part-way through one.
+const defaultReconParallel = 25
 
 // ReconParallel is how many jobs Run all programs hands out at once: 0 when
-// the queue isn't working through a run-all, else its number (ten from the
-// old serial switch).
+// the queue isn't working through a run-all, else its number (twenty-five
+// from the old serial switch).
 func (s *Store) ReconParallel(ctx context.Context) (int, error) {
 	set, err := s.Settings(ctx, "recon.")
 	if err != nil {

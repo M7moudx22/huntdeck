@@ -686,7 +686,7 @@ func TestReconStopResumeAndPurge(t *testing.T) {
 	}
 }
 
-// Run all programs queues every program and has the worker take them ten at
+// Run all programs queues every program and has the worker take them 25 at
 // a time; Delete all jobs turns that back off.
 func TestReconRunAllTenAtATime(t *testing.T) {
 	t.Parallel()
@@ -697,15 +697,15 @@ func TestReconRunAllTenAtATime(t *testing.T) {
 	}
 	var control reconControlJSON
 	_, body := doJSON(t, e, http.MethodGet, "/recon/control.json", nil)
-	if err := json.Unmarshal([]byte(body), &control); err != nil || control.Parallel != 10 || control.Queued == 0 {
+	if err := json.Unmarshal([]byte(body), &control); err != nil || control.Parallel != 25 || control.Queued == 0 {
 		t.Fatalf("control after queue all = %s", body)
 	}
 	_, page := e.do(c, http.MethodGet, "/recon", nil, nil)
-	if !strings.Contains(page, "10 at a time") || strings.Contains(page, "one at a time") {
-		t.Error("the Recon page doesn't show that the queue runs ten at a time")
+	if !strings.Contains(page, "25 at a time") || strings.Contains(page, "one at a time") {
+		t.Error("the Recon page doesn't show that the queue runs 25 at a time")
 	}
 
-	// Both programs are claimed: ten at a time doesn't mean one.
+	// Both programs are claimed: 25 at a time doesn't mean one.
 	for range 2 {
 		_, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
 		var claim apiReconClaimJSON

@@ -19,9 +19,16 @@ version.
 - Recon probes no longer turn a long host list into one `httpx timed out
   after 3600s` failure: the worker splits the probe into chunks of
   `HUNTDECK_HTTPX_CHUNK` (50 hosts by default; `0` disables splitting), each
-  with its own timeout and merged into the run's output, and it keeps useful
-  partial output instead of reporting a timeout when lines were already
-  written.
+  with its own timeout and merged into the run's output. Up to
+  `HUNTDECK_HTTPX_CHUNK_JOBS` chunks (4 by default) now run at once, a timed-out
+  or failed chunk keeps its partial output without skipping the remaining
+  chunks, and the hosts it left unprobed are retried up to
+  `HUNTDECK_HTTPX_ATTEMPTS` rounds (2 by default). Subfinder chunks also run in
+  parallel (`HUNTDECK_SUBFINDER_CHUNK_JOBS`, 4 by default) and retry a failed
+  chunk (`HUNTDECK_SUBFINDER_ATTEMPTS`, 2 by default). Run all programs now
+  hands out 25 programs at a time by default, matching the worker batch, and a
+  run keeps up to 1,000,000 subdomains and 200,000 probe rows with a larger
+  upload bound so large scopes are not truncated.
 - Recon now decides what to enumerate from the target itself, not the
   platform's asset type. HackerOne (among others) files `*.example.com` as a
   *URL*, so whole-program runs on programs like Cloudflare or HackerOne listed
@@ -43,7 +50,7 @@ version.
   that is offline pauses when it next checks in), **Resume all** puts the
   canceled jobs back in the queue and lets it carry on, **Run all programs**
   queues one whole-program job per program in a click and hands them to the
-  worker ten programs at a time until the list drains (clicking again while
+  worker 25 programs at a time until the list drains (clicking again while
   the list is queued changes the pace), **Delete all jobs**
   removes every job in every state with its results and findings, and
   **Delete saved files** asks the worker to delete its screenshots and

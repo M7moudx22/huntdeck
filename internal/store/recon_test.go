@@ -261,9 +261,9 @@ func TestReconStopResumeAndControl(t *testing.T) {
 	}
 }
 
-// Run all programs hands the queue out up to ten jobs at a time: claims
-// return jobs until ten run, then stop until one ends, and the pace turns
-// itself off once the queue is empty so later runs batch again.
+// Run all programs hands the queue out up to 25 jobs at a time by default.
+// Explicit pacing still bounds claims and turns itself off once the queue
+// drains so later runs batch again.
 func TestReconParallelClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -302,7 +302,7 @@ func TestReconParallelClaims(t *testing.T) {
 		running = append(running, job.ID)
 	}
 	if again, err := s.ClaimReconJob(ctx, "wsl"); err != nil || again != nil {
-		t.Fatalf("claim with ten running = %+v, %v; want none", again, err)
+		t.Fatalf("claim with 25 running = %+v, %v; want none", again, err)
 	}
 	// Finishing one makes room for the next queued job.
 	if err := s.CancelReconJob(ctx, running[0]); err != nil {
@@ -332,12 +332,12 @@ func TestReconParallelClaims(t *testing.T) {
 	if n, err := s.ReconParallel(ctx); err != nil || n != 0 {
 		t.Fatalf("parallel after the queue drained = %d, %v; want 0", n, err)
 	}
-	// The old serial switch now means the same ten-at-a-time run-all pace.
+	// The old serial switch now means the 25-at-a-time run-all pace.
 	if err := s.Write(ctx, func(tx *Tx) error { return tx.PutSetting(ctx, reconSerialSetting, "old") }); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.ReconParallel(ctx); err != nil || n != 10 {
-		t.Fatalf("parallel with the old serial switch = %d, %v; want 10", n, err)
+	if n, err := s.ReconParallel(ctx); err != nil || n != 25 {
+		t.Fatalf("parallel with the old serial switch = %d, %v; want 25", n, err)
 	}
 	if err := s.SetReconParallel(ctx, 0); err != nil {
 		t.Fatal(err)

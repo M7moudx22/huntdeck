@@ -41,7 +41,7 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   picker pages through every open program 100 at a time, with Previous / Next
   links, and a filter searches them. **Queue all N programs** makes one
   whole-program job for every open program with something in scope, in
-  one click (the worker takes them ten at a time). Every open program is
+  one click (the worker takes them 25 at a time). Every open program is
   listed, including the ones with nothing to run: they show a **no targets**
   chip instead of a checkbox.
 - **Only what's in scope.** Every target is checked against the program's
@@ -55,7 +55,7 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   the worker), **Resume all** (puts canceled and paused jobs back in the queue
   and lets the worker carry on), **Run all programs** (one
   whole-program job per program with something in scope, handed to the worker
-  ten programs at a time until the list drains, so they are enumerated and
+  25 programs at a time until the list drains, so they are enumerated and
   probed in one batch; clicking it again while the list is queued changes the
   pace without losing finished runs; other runs batch several programs
   together), **Delete all jobs** (removes every job in
@@ -82,7 +82,7 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   count is also a button that filters the jobs below, and a ticker says when
   the panel last read the queue, so it is clear the counts are live even while
   a long batch leaves them unchanged for a few minutes. While a run-all queue
-  is being worked through ten programs at a time, a **10 at a time** chip sits
+  is being worked through 25 programs at a time, a **25 at a time** chip sits
   beside the queue's state.
 - **A clean slate.** **Delete all jobs** on the Recon page (with a
   confirmation) removes every run, probed host and subdomain. The worker's
@@ -125,16 +125,20 @@ HuntDeck: the Recon page shows it online, and queued jobs go to it.
 | `HUNTDECK_SUBFINDER_ARGS` | `-silent -all -nW -t 50 -timeout 10` | Arguments for every run |
 | `HUNTDECK_SUBFINDER_TIMEOUT` | `3600` | Seconds before a run is killed |
 | `HUNTDECK_SUBFINDER_CHUNK` | `50` | Domains per subfinder run; a program with more is split into chunks that each get the timeout (`0` = never split) |
+| `HUNTDECK_SUBFINDER_CHUNK_JOBS` | `4` | Subfinder chunks running at once |
+| `HUNTDECK_SUBFINDER_ATTEMPTS` | `2` | Tries per subfinder chunk after a failure or timeout |
 | `HUNTDECK_HTTPX_ARGS` | see below | Arguments for every probe |
 | `HUNTDECK_HTTPX_TIMEOUT` | `3600` | Seconds before a probe chunk is killed |
 | `HUNTDECK_HTTPX_CHUNK` | `50` | Hosts per httpx run; a longer list is split into chunks that each get the timeout and their outputs are merged (`0` = never split) |
+| `HUNTDECK_HTTPX_CHUNK_JOBS` | `4` | httpx chunks running at once |
+| `HUNTDECK_HTTPX_ATTEMPTS` | `2` | Rounds probing hosts a timed-out or failed chunk left without an answer |
 | `HUNTDECK_HTTPX_SHOT_ARGS` | see below | Arguments for the screenshot pass |
 | `HUNTDECK_HTTPX_SHOT_TIMEOUT` | `0` | Seconds before the screenshot pass is stopped; `0` captures every host, however long it takes |
 | `HUNTDECK_HTTPX_SHOT_JOBS` | `4` | Serial screenshot runs working at once; each needs its own headless Chrome |
 | `HUNTDECK_HTTPX_SHOT_ATTEMPTS` | `2` | Rounds of the pass: hosts still without a capture are tried again |
 | `HUNTDECK_HTTPX_SHOT_CODES` | `all` | Which hosts get a capture: `all`, or `answered` to skip 404, 410 and 5xx pages |
 | `HUNTDECK_KEEP_RUNS` | `2` | How many of a program's latest runs to keep, in HuntDeck and on disk (`0` keeps every run) |
-| `HUNTDECK_RECON_BATCH_JOBS` | `10` | How many queued jobs one subfinder and httpx run covers (`0` or `1` turns batching off) |
+| `HUNTDECK_RECON_BATCH_JOBS` | `25` | How many queued jobs one subfinder and httpx run covers (`0` or `1` turns batching off) |
 | `HUNTDECK_RECON_BATCH_DOMAINS` | `100` | A batch's domain budget: stop claiming when the combined targets reach it (`0` = no cap) |
 | `HUNTDECK_RECON_CIDR_HOSTS` | `65536` | Addresses one job expands from its IP ranges; a larger range is cut off and the job's log says so |
 | `HUNTDECK_RECON_BATCH_CIDR_HOSTS` | `65536` | A batch's IP-range budget: stop claiming when the combined ranges reach it (`0` = no cap) |
@@ -206,13 +210,16 @@ httpx -td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location \
 The combined host list (found subdomains, direct probe targets, the addresses
 of every IP range and the URLs of wildcard-host patterns) is split into
 chunks of `HUNTDECK_HTTPX_CHUNK` (50 hosts by default; `0` puts the whole list
-in one run). Each chunk gets its own `-l` list, run and timeout, and the
-chunks' text and JSON outputs are merged into the run's files, so one large
-host list can't use up a single timeout while holding useful partial output.
-In a batch, every host the whole batch found or lists goes into the same
-chunked list, and the answers are split back to each program; a chunk timeout
-keeps the lines already written instead of surfacing a whole-probe timeout
-when there is useful output to keep. An IPv6 range larger than 4,096
+in one run). Each chunk gets its own `-l` list, run and timeout, and up to
+`HUNTDECK_HTTPX_CHUNK_JOBS` chunks (4 by default) run at once; their text and
+JSON outputs are merged into the run's files, so one large host list can't use
+up a single timeout while holding useful partial output. A chunk that times
+out or fails keeps its partial output, the remaining chunks still run, and the
+hosts it left without an answer are probed again in later rounds up to
+`HUNTDECK_HTTPX_ATTEMPTS` (2 by default). In a batch, every host the whole
+batch found or lists goes into the same chunked list, and the answers are
+split back to each program; an error is reported only if hosts still have no
+answer after the retries. An IPv6 range larger than 4,096
 addresses isn't expanded (its first addresses are mostly reserved space, so
 probing them would be noise), and the job's log says which ranges were left
 out. The
@@ -261,8 +268,9 @@ from what it copied, so the page finds each host's response.
   its own filter (host, title, technology, IP, …), a **View all list** button
   that puts every host on one page (with **Show 100 per page** to go back),
   and a `.txt` download of httpx's own lines; the run's row on the Recon page
-  counts the hosts answered. Up to 20,000 hosts are kept, each line cut to 4,000 characters;
-  the file on disk keeps the full output.
+  counts the hosts answered. Up to 200,000 hosts are kept, each line cut to 4,000 characters;
+  the file on disk keeps the full output. A run keeps up to 1,000,000
+  subdomains.
 - **Sorting:** click a column's header to sort by it, and again to reverse
   the order (Status is the default). Blanks stay at the bottom either way,
   and the filter, response search and order carry into Previous/Next.
@@ -316,7 +324,8 @@ from what it copied, so the page finds each host's response.
 - **Failure:** a probe that fails (httpx missing, a timeout with no useful
   output) doesn't fail the run: its subdomains are still saved, and the job
   page says why the probe didn't finish. A timeout that already wrote useful
-  output keeps that output and doesn't show the run as timed out.
+  output keeps that output and retries the hosts it left unprobed; an error is
+  shown only for hosts still missing after the attempts.
   `HUNTDECK_HTTPX=off` skips probing entirely.
 
 ### Where results are saved
@@ -345,11 +354,12 @@ For a single domain the worker runs `subfinder -d <domain> … -o <file>`;
 for several it writes a target list and runs `subfinder -dL <list> … -o
 <file>`.
 
-When several jobs are queued, the worker claims a batch of them (10 jobs or
+When several jobs are queued, the worker claims a batch of them (25 jobs or
 100 wildcard domains by default, whichever comes first), puts **all** their
-wildcards in one `-dL` list, runs subfinder once, then probes every host the
-batch found plus every direct probe target, expanded IP range and wildcard-host
-URL pattern in one `httpx … -l` run. It splits
+wildcards in one `-dL` list, runs subfinder over that list in parallel chunks,
+then probes every host the batch found plus every direct probe target,
+expanded IP range and wildcard-host URL pattern in one chunked `httpx … -l`
+run. It splits
 the hosts back to each job (program) whose wildcard target is the host or one
 of its parents, or whose listed URL or host matches, and uploads each job's
 own files, screenshots and probe rows (it captures that job's screenshots
@@ -359,8 +369,11 @@ than one per program, while every program keeps its own page and results. Set
 `HUNTDECK_RECON_BATCH_DOMAINS` if your sources are slow: the subfinder and
 httpx timeouts apply to the whole batch. A program that lists hundreds of
 domains would blow that timeout on its own, so its list is split into chunks
-of `HUNTDECK_SUBFINDER_CHUNK` (50 by default) and each chunk gets its own run
-and its own timeout, appending to the same file.
+of `HUNTDECK_SUBFINDER_CHUNK` (50 by default), each chunk gets its own run and
+its own timeout, and up to `HUNTDECK_SUBFINDER_CHUNK_JOBS` (4 by default)
+chunks run at once. A failed or timed-out chunk is tried up to
+`HUNTDECK_SUBFINDER_ATTEMPTS` times (2 by default); every chunk's output,
+including a failed attempt's partial output, is kept in the merged file.
 
 Only the newest **two** runs of a program stay on disk and in HuntDeck
 (`HUNTDECK_KEEP_RUNS`; `0` keeps every run; the worker reads the same variable

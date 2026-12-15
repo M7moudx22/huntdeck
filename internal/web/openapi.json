@@ -4034,7 +4034,7 @@
         ],
         "operationId": "completeReconJob",
         "summary": "Upload a run's results",
-        "description": "Stores what subfinder found, updates the program's subdomains and marks the job done. Lines are normalised and deduplicated; at most 200,000 are kept. output_path is where the worker saved its own copy; probe_path is the file httpx saved when it probed the found subdomains and the job's direct targets, probe_results what it found per host (status, title, technologies, length, server, CNAME and IP, plus the screenshot and stored response's paths under the program's directory, at most 20,000), and probe_error why that probe failed, if it did; a failed probe doesn't fail the run.",
+        "description": "Stores what subfinder found, updates the program's subdomains and marks the job done. Lines are normalised and deduplicated; at most 1,000,000 are kept. output_path is where the worker saved its own copy; probe_path is the file httpx saved when it probed the found subdomains and the job's direct targets, probe_results what it found per host (status, title, technologies, length, server, CNAME and IP, plus the screenshot and stored response's paths under the program's directory, at most 200,000), and probe_error why that probe failed, if it did; a failed probe doesn't fail the run.",
         "parameters": [
           {
             "name": "id",

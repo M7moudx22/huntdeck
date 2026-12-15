@@ -29,12 +29,18 @@ Settings (environment variables):
     HUNTDECK_SUBFINDER_CHUNK  domains per subfinder run; a program with more
                               is split into chunks that each get the timeout
                               (default 50; 0 = never split)
+    HUNTDECK_SUBFINDER_CHUNK_JOBS  subfinder chunks running at once (default 4)
+    HUNTDECK_SUBFINDER_ATTEMPTS  tries per subfinder chunk after a failure or
+                              timeout (default 2)
     HUNTDECK_HTTPX_ARGS       extra arguments (default: -td -fr -title -nf -cl
                               -server -cname -ip -sc -t 200 -rl 200 -location)
-    HUNTDECK_HTTPX_TIMEOUT    seconds before a probe is killed (default 3600)
+    HUNTDECK_HTTPX_TIMEOUT    seconds before a probe chunk is killed (default 3600)
     HUNTDECK_HTTPX_CHUNK      hosts per httpx run; a longer list is split into
                               chunks that each get the timeout (default 50;
                               0 = never split)
+    HUNTDECK_HTTPX_CHUNK_JOBS httpx chunks running at once (default 4)
+    HUNTDECK_HTTPX_ATTEMPTS   rounds probing hosts a timed-out or failed chunk
+                              left without an answer (default 2)
     HUNTDECK_HTTPX_SHOT_ARGS  arguments for the screenshot pass that follows a
                               probe (default: -ss -fr -st 12 -sid 2 -t 1 -rl 5
                               -ho --ignore-certificate-errors)
@@ -50,7 +56,7 @@ Settings (environment variables):
     HUNTDECK_KEEP_RUNS        how many of a program's latest runs to keep on
                               this disk (default 2; 0 keeps every run)
     HUNTDECK_RECON_BATCH_JOBS how many queued jobs one subfinder and httpx run
-                              covers (default 10; 1 or 0 turns batching off)
+                              covers (default 25; 1 or 0 turns batching off)
     HUNTDECK_RECON_BATCH_DOMAINS  the batch's domain budget: stop claiming
                               once it is reached (default 100; 0 = no cap)
     HUNTDECK_RECON_BATCH_CIDR_HOSTS  the batch's IP-range budget: stop
@@ -69,6 +75,7 @@ httpx writes its screenshots under
 <HUNTDECK_SUBDOMAIN_DIR>/<platform>/<program>/output/screenshot/.
 """
 
+import concurrent.futures
 import ipaddress
 import json
 import os
@@ -79,6 +86,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -101,6 +109,12 @@ TIMEOUT = float(os.environ.get("HUNTDECK_SUBFINDER_TIMEOUT", "3600"))
 # the timeout; each invocation gets at most this many and appends to the run's
 # file, so a large program can't fail its batch on the timeout.
 SUBFINDER_CHUNK = int(os.environ.get("HUNTDECK_SUBFINDER_CHUNK", "50"))
+# Chunks are independent, so several can run at once instead of waiting in a
+# line; -t inside each process already bounds the work per process.
+SUBFINDER_CHUNK_JOBS = max(1, int(os.environ.get("HUNTDECK_SUBFINDER_CHUNK_JOBS", "4")))
+# A chunk that failed or timed out is tried again (another subfinder round),
+# so one transient source error or timeout doesn't fail the whole batch.
+SUBFINDER_ATTEMPTS = max(1, int(os.environ.get("HUNTDECK_SUBFINDER_ATTEMPTS", "2")))
 HTTPX_ARGS = shlex.split(os.environ.get(
     "HUNTDECK_HTTPX_ARGS", "-td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location"))
 HTTPX_TIMEOUT = float(os.environ.get("HUNTDECK_HTTPX_TIMEOUT", "3600"))
@@ -108,6 +122,12 @@ HTTPX_TIMEOUT = float(os.environ.get("HUNTDECK_HTTPX_TIMEOUT", "3600"))
 # with nothing to show; each chunk gets its own run and its own timeout, and
 # their outputs are merged into the run's probe file.
 HTTPX_CHUNK = int(os.environ.get("HUNTDECK_HTTPX_CHUNK", "50"))
+# Probe chunks are independent and write their own part files, so several
+# run at once; each keeps its own timeout and output.
+HTTPX_CHUNK_JOBS = max(1, int(os.environ.get("HUNTDECK_HTTPX_CHUNK_JOBS", "4")))
+# Hosts a timed-out or failed chunk left without a probe line are retried in
+# later rounds, so a large run doesn't silently miss the tail of a chunk.
+HTTPX_ATTEMPTS = max(1, int(os.environ.get("HUNTDECK_HTTPX_ATTEMPTS", "2")))
 # Screenshots are taken in a second pass. Inside one httpx, threads ruin it:
 # headless Chrome drops most pages when several capture at once (6 threads
 # left 2 of 24 pages captured; one at a time got 22), so each run is serial
@@ -142,7 +162,7 @@ KEEP_RUNS = int(os.environ.get("HUNTDECK_KEEP_RUNS", "2"))
 # batching off; 0 domains means no domain cap. subfinder's timeout applies
 # to the whole batch, so keep the domain budget well inside it (its default
 # of an hour is about a minute per domain).
-BATCH_JOBS = int(os.environ.get("HUNTDECK_RECON_BATCH_JOBS", "10"))
+BATCH_JOBS = int(os.environ.get("HUNTDECK_RECON_BATCH_JOBS", "25"))
 BATCH_DOMAINS = int(os.environ.get("HUNTDECK_RECON_BATCH_DOMAINS", "100"))
 # IP ranges count against a batch too: 20 jobs of a /16 each would put over a
 # million addresses in one httpx run, past its timeout and the machine's
@@ -156,9 +176,9 @@ CIDR_HOSTS = max(0, int(os.environ.get("HUNTDECK_RECON_CIDR_HOSTS", "65536")))
 # addresses of a large range say nothing (they're mostly the network's own
 # reserved space), so probing them would be noise, not coverage.
 IPV6_MAX_ADDRESSES = 4096
-VERSION = "11"
-MAX_RESULTS = 200000
-MAX_PROBE_LINES = 20000
+VERSION = "12"
+MAX_RESULTS = 1000000
+MAX_PROBE_LINES = 200000
 HEARTBEAT_EVERY = 10  # seconds while a run is going; also how soon a stop reaches it
 
 _stop = False      # the process is ending (a signal)
@@ -166,6 +186,7 @@ _pause = False     # the queue is stopped: finish this request, then wait
 _purge = ""        # a request to delete the saved output, from HuntDeck
 _last_purge = ""   # the purge request already carried out
 _paused_jobs = set()  # jobs paused individually, from the last heartbeat
+_state_lock = threading.RLock()  # chunk threads share one heartbeat/state
 
 
 def stopping():
@@ -179,7 +200,9 @@ def job_paused(job_ids):
     page since the last heartbeat."""
     if not isinstance(job_ids, (list, tuple, set)):
         job_ids = [job_ids]
-    return any(job_id in _paused_jobs for job_id in job_ids)
+    with _state_lock:
+        paused = set(_paused_jobs)
+    return any(job_id in paused for job_id in job_ids)
 
 
 def log(msg):
@@ -215,40 +238,41 @@ def heartbeat(current_job=None, force=False, restarted=False, purged=None):
     the saved output when asked."""
     global _last_beat, _pause, _purge, _paused_jobs
     now = time.monotonic()
-    if not force and now - _last_beat < HEARTBEAT_EVERY:
-        return
-    _last_beat = now
-    body = {
-        "name": NAME,
-        "version": VERSION,
-        "output_dir": str(OUT_DIR),
-        "subfinder": SUBFINDER,
-        "current_job": current_job,
-    }
-    if restarted:
-        # Ask HuntDeck to queue again any job our previous process was
-        # running: a killed worker's job would otherwise look alive with
-        # this one's heartbeats and never be retried.
-        body["restarted"] = True
-    if purged:
-        # The purge request this process has just carried out; HuntDeck
-        # clears it unless a newer one has replaced it.
-        body["purged"] = purged
-    status, resp = api("POST", "/api/v1/recon/worker", body)
-    if status != 200 or not isinstance(resp, dict):
-        return  # unreachable: keep the state we had and try again later
-    stop = bool(resp.get("stop"))
-    paused = resp.get("paused_jobs") or []
-    paused_jobs = {int(j) for j in paused if isinstance(j, int) or (isinstance(j, str) and j.isdigit())}
-    for job_id in sorted(paused_jobs - _paused_jobs):
-        log(f"job #{job_id} paused: ending the work on it")
-    _paused_jobs = paused_jobs
-    if stop and not _pause:
-        log("queue stopped: pausing after the current request")
-    elif not stop and _pause:
-        log("queue resumed: carrying on")
-    _pause = stop
-    _purge = resp.get("purge") or ""
+    with _state_lock:
+        if not force and now - _last_beat < HEARTBEAT_EVERY:
+            return
+        _last_beat = now
+        body = {
+            "name": NAME,
+            "version": VERSION,
+            "output_dir": str(OUT_DIR),
+            "subfinder": SUBFINDER,
+            "current_job": current_job,
+        }
+        if restarted:
+            # Ask HuntDeck to queue again any job our previous process was
+            # running: a killed worker's job would otherwise look alive with
+            # this one's heartbeats and never be retried.
+            body["restarted"] = True
+        if purged:
+            # The purge request this process has just carried out; HuntDeck
+            # clears it unless a newer one has replaced it.
+            body["purged"] = purged
+        status, resp = api("POST", "/api/v1/recon/worker", body)
+        if status != 200 or not isinstance(resp, dict):
+            return  # unreachable: keep the state we had and try again later
+        stop = bool(resp.get("stop"))
+        paused = resp.get("paused_jobs") or []
+        paused_jobs = {int(j) for j in paused if isinstance(j, int) or (isinstance(j, str) and j.isdigit())}
+        for job_id in sorted(paused_jobs - _paused_jobs):
+            log(f"job #{job_id} paused: ending the work on it")
+        _paused_jobs = paused_jobs
+        if stop and not _pause:
+            log("queue stopped: pausing after the current request")
+        elif not stop and _pause:
+            log("queue resumed: carrying on")
+        _pause = stop
+        _purge = resp.get("purge") or ""
 
 
 def safe_name(s):
@@ -526,7 +550,10 @@ def run_subfinder(job, out_path, targets, stop):
     A single program can list hundreds of domains, more than one -dL run
     covers inside the timeout, so the list is split into chunks of
     HUNTDECK_SUBFINDER_CHUNK (default 50) and each chunk gets its own run and
-    its own timeout; their outputs are appended to the run's file."""
+    its own timeout; up to HUNTDECK_SUBFINDER_CHUNK_JOBS chunks run at once.
+    A failed or timed-out chunk is retried HUNTDECK_SUBFINDER_ATTEMPTS times.
+    Every chunk's output (even a failed chunk's partial output) is appended
+    to the run's file so no completed work is thrown away."""
     chunk = SUBFINDER_CHUNK
     if chunk <= 0 or len(targets) <= chunk:
         log(f"job #{job['id']}: {len(targets)} target(s), saving {out_path}")
@@ -535,31 +562,68 @@ def run_subfinder(job, out_path, targets, stop):
         out_path.unlink()
     except OSError:
         pass
-    for start in range(0, len(targets), chunk):
-        part = targets[start:start + chunk]
-        tmp = out_path.with_name(out_path.name + ".part")
-        log(f"job #{job['id']}: targets {start + 1}-{start + len(part)} of "
+    parts = []
+    for idx, start in enumerate(range(0, len(targets), chunk), 1):
+        part_targets = targets[start:start + chunk]
+        parts.append((idx, start, part_targets))
+        log(f"job #{job['id']}: targets {start + 1}-{start + len(part_targets)} of "
             f"{len(targets)}, appending to {out_path}")
-        code, err = run_subfinder_once(job, tmp, part, stop)
-        if code != 0:
-            return code, err
-        try:
-            with open(tmp, "rb") as src, open(out_path, "ab") as dst:
-                shutil.copyfileobj(src, dst)
-        except OSError as e:
-            return 1, f"could not append subfinder's output: {e}"
-        finally:
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
-        if stop():
-            break
+
+    def run_chunk(item):
+        idx, _start, part_targets = item
+        outputs, code, err = [], 0, ""
+        for attempt in range(1, SUBFINDER_ATTEMPTS + 1):
+            if stop():
+                return idx, 130, "stopped", outputs
+            part = out_path.with_name(f"{out_path.name}.part-{idx}-{attempt}")
+            outputs.append(part)
+            code, err = run_subfinder_once(job, part, part_targets, stop)
+            if code == 0 or stop():
+                break
+            if attempt < SUBFINDER_ATTEMPTS:
+                log(f"job #{job['id']}: subfinder chunk {idx}/{len(parts)} failed "
+                    f"(attempt {attempt}/{SUBFINDER_ATTEMPTS}); trying again")
+        return idx, code, err, outputs
+
+    workers = max(1, min(SUBFINDER_CHUNK_JOBS, len(parts)))
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = [ex.submit(run_chunk, p) for p in parts]
+        for fut in concurrent.futures.as_completed(futures):
+            results.append(fut.result())
+    results.sort(key=lambda x: x[0])
+    failed = None
+    try:
+        with open(out_path, "ab") as dst:
+            for idx, code, err, outputs in results:
+                for part in outputs:
+                    try:
+                        if part.exists() and part.stat().st_size:
+                            with open(part, "rb") as src:
+                                shutil.copyfileobj(src, dst)
+                    except OSError as e:
+                        if failed is None:
+                            failed = (1, f"could not append subfinder's output: {e}")
+                    finally:
+                        try:
+                            part.unlink()
+                        except OSError:
+                            pass
+                if code != 0 and failed is None:
+                    failed = (code, err)
+    except OSError as e:
+        return 1, f"could not append subfinder's output: {e}"
+    if stop():
+        return 130, "stopped"
+    if failed is not None:
+        return failed
     return 0, ""
 
 
 def run_subfinder_once(job, out_path, targets, stop):
     """One subfinder invocation for one chunk of a run's targets."""
+    if stop():
+        return 130, "stopped"
     dir_ = out_path.parent
     dir_.mkdir(parents=True, exist_ok=True)
     cmd = [SUBFINDER, *ARGS]
@@ -595,7 +659,7 @@ def run_subfinder_once(job, out_path, targets, stop):
                 proc.wait()
                 return 124, f"subfinder timed out after {int(TIMEOUT)}s"
             heartbeat(job["id"])
-            time.sleep(2)
+            time.sleep(0.25)
         _, err = proc.communicate()
         return proc.returncode, (err or "").strip()
     finally:
@@ -980,6 +1044,114 @@ def probe_has_output(path):
     return False
 
 
+def probe_key(value):
+    """(host, port, path) for comparing a probe input with httpx output."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    if "://" not in value:
+        value = "//" + value
+    try:
+        u = urlsplit(value)
+        host = (u.hostname or "").lower()
+        if not host:
+            return None
+        port = u.port
+    except ValueError:
+        return None
+    scheme = (u.scheme or "").lower()
+    # A default port shown or left out is the same probe target: httpx may
+    # print https://example.com:443/ for input https://example.com/.
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+    return host, "" if port is None else str(port), (u.path or "").rstrip("/")
+
+
+def probe_coverage(part_out, part_json):
+    """The hosts and (host, port, path) probes a chunk wrote answers for."""
+    hosts, pairs = set(), set()
+
+    def add(raw):
+        k = probe_key(raw)
+        if k:
+            hosts.add(k[:2])
+            pairs.add(k)
+
+    for line in read_results(part_out):
+        add(line.split(" ", 1)[0])
+    try:
+        with open(part_json, "r", encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    d = json.loads(raw)
+                except ValueError:
+                    continue
+                add(str(d.get("url") or ""))
+                add(str(d.get("input") or ""))
+    except FileNotFoundError:
+        pass
+    return hosts, pairs
+
+
+def probe_input_covered(value, hosts, pairs):
+    """Whether a probe input has an answer line in a chunk's output."""
+    k = probe_key(value)
+    if not k:
+        return False
+    if k[2]:
+        return k in pairs
+    return k[:2] in hosts
+
+
+def run_httpx_chunk(subs_path, part_out, list_path, hosts, stop):
+    """Run one httpx chunk; return (error, timed_out). Part files stay in
+    place for the caller to merge and remove."""
+    if stop():
+        return "stopped", False
+    try:
+        write_lines(list_path, hosts)
+    except OSError as e:
+        return f"could not write the probe list: {e}", False
+    cmd = [HTTPX, *HTTPX_ARGS, "-l", str(list_path), "-o", str(part_out), "-oa"]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                text=True, cwd=str(subs_path.parent))
+    except OSError as e:
+        return f"httpx could not start: {e}", False
+    deadline = time.monotonic() + HTTPX_TIMEOUT
+    err, timed_out = "", False
+    try:
+        while proc.poll() is None:
+            if stop():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                err = "stopped"
+                break
+            if time.monotonic() > deadline:
+                proc.kill()
+                proc.wait()
+                err = f"httpx timed out after {int(HTTPX_TIMEOUT)}s"
+                timed_out = True
+                break
+            time.sleep(0.25)
+        if not err:
+            _, stderr = proc.communicate()
+            if proc.returncode != 0:
+                err = (stderr or "").strip()[-1000:] or f"httpx exited with status {proc.returncode}"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    return err, timed_out
+
+
 def run_httpx(job, subs_path, hosts, stop):
     """Probe the run's hosts with httpx; returns (path, error).
 
@@ -994,18 +1166,18 @@ def run_httpx(job, subs_path, hosts, stop):
     removed once the run is uploaded.
 
     The host list is split into chunks of HUNTDECK_HTTPX_CHUNK (default 50),
-    each with its own run and its own timeout, and their outputs are merged;
-    a large run can't run out of its whole timeout while holding useful
-    partial output."""
+    each with its own run and its own timeout, and up to
+    HUNTDECK_HTTPX_CHUNK_JOBS chunks run at once. Their outputs are merged.
+    If a chunk times out or fails, its useful partial output is kept and the
+    hosts it left without an answer are retried in later rounds up to
+    HUNTDECK_HTTPX_ATTEMPTS, so remaining chunks are never skipped and no
+    host is silently dropped by a timeout."""
     out_path = probe_path_for(subs_path)
     if HTTPX.strip().lower() in ("", "off"):
         return "", ""
     hosts = dedupe_hosts(hosts)
     if not hosts:
         return "", ""
-    list_path = subs_path.with_name(subs_path.stem + "_probe_inputs.txt")
-    chunk = HTTPX_CHUNK if HTTPX_CHUNK > 0 else len(hosts)
-    parts = [hosts[i:i + chunk] for i in range(0, len(hosts), chunk)]
     json_path = Path(str(out_path) + ".json")
     drop_probe_extras(out_path)
     for stale in (out_path, json_path):
@@ -1013,72 +1185,98 @@ def run_httpx(job, subs_path, hosts, stop):
             stale.unlink()
         except OSError:
             pass
-    log(f"job #{job['id']}: probing {len(hosts)} host(s) in {len(parts)} run(s), saving {out_path}")
-    err, timed_out = "", False
+    pending = list(hosts)
+    chunk = HTTPX_CHUNK if HTTPX_CHUNK > 0 else len(pending)
+    initial_runs = (len(pending) + chunk - 1) // chunk
+    log(f"job #{job['id']}: probing {len(pending)} host(s) in {initial_runs} run(s), saving {out_path}")
+    err, stopped = "", False
     leftover = []
     try:
-        for i, part in enumerate(parts, 1):
+        for attempt in range(1, HTTPX_ATTEMPTS + 1):
             if stop():
+                stopped = True
                 err = "stopped"
                 break
-            try:
-                write_lines(list_path, part)
-            except OSError as e:
-                err = f"could not write the probe list: {e}"
-                break
-            part_out = out_path.with_name(f".{out_path.name}.part-{i}")
-            part_json = Path(str(part_out) + ".json")
-            part_extras = [Path(str(part_out) + suffix) for suffix in (".json", ".csv", ".md")]
-            leftover.extend((part_out, *part_extras))
-            cmd = [HTTPX, *HTTPX_ARGS, "-l", str(list_path), "-o", str(part_out), "-oa"]
-            try:
-                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                        text=True, cwd=str(subs_path.parent))
-            except OSError as e:
-                err = f"httpx could not start: {e}"
-                break
-            deadline = time.monotonic() + HTTPX_TIMEOUT
-            try:
-                while proc.poll() is None:
-                    if stop():
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=15)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                            proc.wait()
-                        err = "stopped"
-                        break
-                    if time.monotonic() > deadline:
-                        proc.kill()
-                        proc.wait()
-                        err = f"httpx timed out after {int(HTTPX_TIMEOUT)}s"
-                        timed_out = True
-                        break
+            parts = [pending[i:i + chunk] for i in range(0, len(pending), chunk)]
+            if attempt > 1:
+                log(f"job #{job['id']}: probing {len(pending)} unprobed host(s), "
+                    f"attempt {attempt}/{HTTPX_ATTEMPTS}")
+            tasks = []
+            for i, part in enumerate(parts, 1):
+                tag = f"a{attempt}-{i}"
+                part_out = out_path.with_name(f".{out_path.name}.{tag}")
+                part_list = out_path.with_name(f".{out_path.name}.{tag}.inputs.txt")
+                leftover.append(part_out)
+                leftover.append(part_list)
+                leftover.extend(Path(str(part_out) + suffix) for suffix in (".json", ".csv", ".md"))
+                tasks.append((i, part, part_out, part_list))
+            workers = max(1, min(HTTPX_CHUNK_JOBS, len(tasks)))
+            results = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+                futures = {
+                    ex.submit(run_httpx_chunk, subs_path, part_out, part_list, part, stop):
+                        (i, part, part_out, part_list)
+                    for i, part, part_out, part_list in tasks
+                }
+                waiting = set(futures)
+                while waiting:
+                    done, waiting = concurrent.futures.wait(
+                        waiting, timeout=2, return_when=concurrent.futures.FIRST_COMPLETED)
                     heartbeat(job["id"])
-                    time.sleep(2)
-                if not err:
-                    _, stderr = proc.communicate()
-                    if proc.returncode != 0:
-                        err = (stderr or "").strip()[-1000:] or f"httpx exited with status {proc.returncode}"
-            finally:
+                    for fut in done:
+                        info = futures[fut]
+                        try:
+                            chunk_err, timed_out = fut.result()
+                        except Exception as e:  # keep other chunks' work
+                            chunk_err, timed_out = f"httpx chunk failed: {e}", False
+                        results.append((info, chunk_err, timed_out))
+            results.sort(key=lambda r: r[0][0])
+            next_pending = []
+            attempt_err = ""
+            for (i, part, part_out, part_list), chunk_err, timed_out in results:
+                part_json = Path(str(part_out) + ".json")
                 append_probe_output(out_path, part_out)
                 append_probe_output(json_path, part_json)
-                for p in (part_out, *part_extras):
+                if chunk_err:
+                    if chunk_err == "stopped" or stop():
+                        stopped = True
+                    else:
+                        seen_hosts, seen_pairs = probe_coverage(part_out, part_json)
+                        missing = [h for h in part
+                                   if not probe_input_covered(h, seen_hosts, seen_pairs)]
+                        if missing:
+                            next_pending.extend(missing)
+                            if not attempt_err:
+                                attempt_err = chunk_err
+                        if timed_out and probe_has_output(part_out):
+                            log(f"job #{job['id']}: {chunk_err} on chunk {i}/{len(parts)}; "
+                                f"kept partial output, {len(missing)} host(s) unprobed")
+                        else:
+                            tail = f" ({len(missing)} host(s) unprobed)" if missing else ""
+                            log(f"job #{job['id']}: probe chunk {i}/{len(parts)}: {chunk_err}{tail}")
+                for p in (part_out, part_list, part_json,
+                          Path(str(part_out) + ".csv"), Path(str(part_out) + ".md")):
                     try:
                         p.unlink()
                     except OSError:
                         pass
-            if err:
-                if timed_out and probe_has_output(out_path):
-                    log(f"job #{job['id']}: {err} on chunk {i}/{len(parts)}; "
-                        f"kept {len(read_results(out_path))} probed line(s)")
-                    err = ""
-                else:
-                    log(f"job #{job['id']}: probe chunk {i}/{len(parts)}: {err}")
+            if stopped:
+                err = "stopped"
                 break
+            if not next_pending:
+                err = ""
+                break
+            pending = dedupe_hosts(next_pending)
+            if attempt < HTTPX_ATTEMPTS:
+                log(f"job #{job['id']}: {len(pending)} host(s) still unprobed after "
+                    f"attempt {attempt}/{HTTPX_ATTEMPTS}; trying them again")
+                continue
+            if attempt_err:
+                err = f"{attempt_err}; {len(pending)} host(s) unprobed after {attempt} attempt(s)"
+            else:
+                err = f"{len(pending)} host(s) unprobed after {attempt} attempt(s)"
     finally:
-        for p in (list_path, *leftover):
+        for p in leftover:
             try:
                 p.unlink()
             except OSError:
@@ -1206,7 +1404,7 @@ def screenshot_round(job, program_dir, urls, stop):
             why = f"screenshots timed out after {int(HTTPX_SHOT_TIMEOUT)}s"
             break
         heartbeat(job["id"])
-        time.sleep(2)
+        time.sleep(0.5)
     if why:
         stop_runs(procs)
     errors = clean_shot_files(procs, [])
@@ -1347,7 +1545,7 @@ def run_one(job):
                        {"worker": NAME, "output_path": str(out_path), "results": results,
                         "probe_path": probe_path, "probe_error": probe_err,
                         "probe_results": probe_results},
-                       timeout=120)
+                       timeout=600)
     if probe_path:
         drop_probe_extras(probe_path)
     if status == 200:
@@ -1438,7 +1636,7 @@ def complete_batch_job(job, results, urls, batch_probe_path, probe_lines, probe_
                        {"worker": NAME, "output_path": str(out_path), "results": results,
                         "probe_path": job_probe_path, "probe_error": job_probe_err,
                         "probe_results": probe_results},
-                       timeout=120)
+                       timeout=600)
     if status == 200:
         log(f"job #{job['id']} done (batch): {len(results)} subdomain(s) -> {out_path}"
             + (f", probe -> {job_probe_path}" if job_probe_path else ""))

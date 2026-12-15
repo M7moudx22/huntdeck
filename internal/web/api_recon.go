@@ -19,9 +19,10 @@ import (
 // read-only copy refuses it.
 
 const (
-	// reconUploadBytes bounds a worker's completed job. MaxResults keeps
-	// the useful part far below it; the rest is dropped.
-	reconUploadBytes = 32 << 20
+	// reconUploadBytes bounds a worker's completed job. MaxResults and
+	// MaxProbeLines keep a large real run below it while leaving room for
+	// the whole probe without silently dropping the tail.
+	reconUploadBytes = 256 << 20
 	reconErrorBytes  = 4 << 10
 )
 

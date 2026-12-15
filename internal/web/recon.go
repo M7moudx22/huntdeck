@@ -428,9 +428,10 @@ func (s *server) reconStart(w http.ResponseWriter, r *http.Request) {
 	}
 	next := safeReconNext(r.FormValue("next"))
 	all := r.FormValue("all") != ""
-	// Run all programs hands out ten programs at a time by default; a
-	// caller may ask for another pace with parallel=N.
-	parallel := 10
+	// Run all programs hands out 25 programs at a time by default (the
+	// worker's batch size); a caller may ask for another pace with
+	// parallel=N.
+	parallel := 25
 	if all {
 		if v := strings.TrimSpace(r.FormValue("parallel")); v != "" {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 100 {
@@ -493,7 +494,7 @@ func (s *server) reconStart(w http.ResponseWriter, r *http.Request) {
 	case active > 0:
 		if all {
 			// Clicking again while the list is already queued still changes
-			// its pace, so a queue started one at a time can go ten at a
+			// its pace, so a queue started one at a time can go 25 at a
 			// time without deleting what finished.
 			if err := s.Store.SetReconParallel(r.Context(), parallel); err != nil {
 				s.Log.Error("set recon parallel mode", "err", err)
