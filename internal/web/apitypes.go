@@ -84,7 +84,7 @@ type apiReconJob struct {
 	Kind        string            `json:"kind"`                  // program or target
 	Target      string            `json:"target,omitempty"`      // the chosen target for a target job
 	TargetKind  string            `json:"target_kind,omitempty"` // domain, url, root or wildcard
-	Targets     []string          `json:"targets"`               // the wildcard domains subfinder enumerates
+	Targets     []string          `json:"targets"`               // the domains subfinder enumerates (wildcards and roots)
 	Probes      []string          `json:"probes,omitempty"`      // the hosts and URLs httpx probes as listed
 	CIDRs       []string          `json:"cidrs,omitempty"`       // the IP ranges the worker expands and probes
 	Patterns    []apiReconPattern `json:"patterns,omitempty"`    // URL paths the worker applies to enumerated hosts

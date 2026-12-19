@@ -38,8 +38,9 @@ copy adds yours.
   Burp, ZAP and Caido scope files, CSV, Atom feeds, a scope check for
   subfinder output (`… | curl --data-binary @- …/api/v1/match?format=txt`),
   and a REST API with an OpenAPI description. Queue reconnaissance from a
-  target or a whole program: subfinder enumerates wildcard assets and httpx
-  probes every URL, domain and IP in scope on your own machine (a small
+  target or a whole program: subfinder enumerates wildcard and root-domain
+  assets and httpx probes every URL, subdomain, domain and IP in scope on your
+  own machine (a small
   worker, one command), and
   read what it found on the program's page or all programs at once on
   Results: each probed host's status (failed attempts marked FAILED), title,

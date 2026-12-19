@@ -50,7 +50,7 @@ type ReconJob struct {
 	Kind        string               // ReconProgramJob or ReconTargetJob
 	Target      string               // the target for a target job, normalised
 	TargetKind  string               // domain, url, root or wildcard, as chosen
-	Targets     []string             // the wildcard domains handed to subfinder
+	Targets     []string             // the domains handed to subfinder (wildcards and roots)
 	Probes      []string             // the hosts and URLs handed to httpx directly
 	CIDRs       []string             // the IP ranges the worker expands and probes
 	Patterns    []recon.ProbePattern // URL paths the worker applies to enumerated hosts
@@ -147,11 +147,11 @@ type ReconProgram struct {
 	ProgramRef
 	InScope  int
 	Findings int
-	Domains  bool // has a host or URL in scope: a wildcard to enumerate or a target to probe
+	Domains  bool // has a host or URL in scope: a domain to enumerate or a target to probe
 }
 
-// ReconScopeTarget is one in-scope target and its entry's asset type: only
-// wildcard entries are enumerated, the rest are probed as listed.
+// ReconScopeTarget is one in-scope target and its entry's asset type:
+// wildcards and root domains are enumerated, the rest are probed as listed.
 type ReconScopeTarget struct {
 	AssetType string
 	Target    scope.Target
@@ -206,8 +206,8 @@ func (j ReconJob) hasWork() bool {
 }
 
 // CreateReconJob queues a run and returns its ID. It needs something to do:
-// wildcard domains to enumerate, hosts or URLs to probe, IP ranges to expand
-// or URL patterns to apply to enumerated hosts.
+// domains to enumerate, hosts or URLs to probe, IP ranges to expand or URL
+// patterns to apply to enumerated hosts.
 func (s *Store) CreateReconJob(ctx context.Context, j ReconJob) (int64, error) {
 	if !j.hasWork() {
 		return 0, errors.New("recon job has no targets")
@@ -1325,9 +1325,9 @@ func (s *Store) EachReconProbeLine(ctx context.Context, jobID int64, fn func(str
 }
 
 // reconDomainExists is the SQL that says a program has something in scope a
-// run can use: a wildcard subfinder enumerates, a domain, URL or IP httpx
-// probes, or an IP range the worker expands. Both the picker's count and its
-// rows use it, so they always agree.
+// run can use: a wildcard or root domain subfinder enumerates, a domain, URL
+// or IP httpx probes, or an IP range the worker expands. Both the picker's
+// count and its rows use it, so they always agree.
 const reconDomainExists = `EXISTS (
 	SELECT 1 FROM scope_entries e JOIN scope_targets t ON t.scope_entry_id = e.id
 	WHERE e.program_id = p.id AND e.in_scope = 1 AND e.removed_at IS NULL

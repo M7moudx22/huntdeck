@@ -1,8 +1,8 @@
 # Subdomain reconnaissance
 
 HuntDeck can queue reconnaissance runs and show what they found: subdomain
-enumeration for wildcard assets, and an HTTP probe of every URL, domain and
-IP in scope. The work itself runs on the machine that has [`subfinder`][subfinder] and
+enumeration for wildcard and root-domain assets, and an HTTP probe of every
+URL, subdomain, domain and IP in scope. The work itself runs on the machine that has [`subfinder`][subfinder] and
 [`httpx`][httpx]: HuntDeck has no outbound call of its own for it, and the
 worker needs no credentials or token. That makes it fit the usual Docker
 install: HuntDeck stays in its container, the worker runs on your WSL host
@@ -13,13 +13,16 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
 
 ## What it does
 
-- **Subfinder only for wildcards.** HuntDeck enumerates subdomains only for
-  targets that are wildcards (the `*.` entries), judged by the target itself
-  rather than the platform's asset type: HackerOne, for one, files
-  `*.example.com` as a *URL*, and it is still enumerated. A URL, a listed
-  domain or an IP is never widened to its parent: it is probed with httpx as
-  written. A wildcard is handed to subfinder without its `*.`, which
-  subfinder refuses.
+- **Subfinder for wildcards and root domains.** HuntDeck enumerates
+  subdomains for targets that are wildcards (`*.example.com` entries) or root
+  domains (`example.com`, including a URL whose host is that root such as
+  `https://example.com/app`), judged by the target itself rather than the
+  platform's asset type: HackerOne, for one, files `*.example.com` as a
+  *URL*, and it is still enumerated. A subdomain, a URL whose host is a
+  subdomain, or an IP is never widened to its parent: it is probed with httpx
+  as written. A listed root domain stays in the direct probe list too, so it
+  is enumerated and probed as listed. A wildcard is handed to subfinder
+  without its `*.`, which subfinder refuses.
 - **Wildcards inside URLs.** A scope URL whose host is a wildcard
   (`https://*.example.com/app/*`) enumerates that host's base domain and
   probes its path on every host found under it; a wildcard after the host
@@ -31,11 +34,11 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   program lists a `/16`, and probing it is what makes the range useful.
 - **Per target.** A search button beside each in-scope wildcard, domain or
   URL on the Targets page (and on a program's Scope tab) queues just that
-  target: a wildcard is enumerated, everything else is probed.
+  target: a wildcard or root domain is enumerated, everything else is probed.
 - **Per program.** The **Subdomains** button in a program's header, and
   **Run full program** on its Subdomains tab, queue the program at once:
-  subfinder for its wildcard assets, httpx for every URL, domain and IP in
-  scope.
+  subfinder for its wildcard and root-domain targets, httpx for every URL,
+  subdomain, domain and IP in scope.
 - **Several programs.** The Recon page (`/recon`) has a program picker with
   checkboxes, a **Select all** box in its header, and an optional target; the
   picker pages through every open program 100 at a time, with Previous / Next
@@ -198,7 +201,7 @@ for a month are dropped automatically.
 
 ### HTTP probe
 
-After subfinder finishes (and immediately, for a run with no wildcard), the
+After subfinder finishes (and immediately, for a run with no domain to enumerate), the
 worker probes the run's subdomains plus every host and URL the job lists
 directly with [httpx][httpx], and saves its output beside the run's file:
 
@@ -365,12 +368,12 @@ for several it writes a target list and runs `subfinder -dL <list> … -o
 <file>`.
 
 When several jobs are queued, the worker claims a batch of them (25 jobs or
-100 wildcard domains by default, whichever comes first), puts **all** their
-wildcards in one `-dL` list, runs subfinder over that list in parallel chunks,
+100 domains by default, whichever comes first), puts **all** their
+enumeration targets in one `-dL` list, runs subfinder over that list in parallel chunks,
 then probes every host the batch found plus every direct probe target,
 expanded IP range and wildcard-host URL pattern in one chunked `httpx … -l`
 run. It splits
-the hosts back to each job (program) whose wildcard target is the host or one
+the hosts back to each job (program) whose enumeration target is the host or one
 of its parents, or whose listed URL or host matches, and uploads each job's
 own files, screenshots and probe rows (it captures that job's screenshots
 first, then uploads it). A whole queue therefore takes tens of runs rather

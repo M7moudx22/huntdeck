@@ -42,7 +42,7 @@
     </details>
     {{template "program-copylists" .}}
     {{end}}
-    {{if and (not readOnly) (not $p.RemovedAt) (eq $p.State "open")}}<form method="post" action="/recon/start"><input type="hidden" name="program" value="{{$p.Platform}}/{{$p.Handle}}"><input type="hidden" name="next" value="/programs/{{$p.Platform}}/{{$p.Handle}}?tab=subdomains"><button type="submit" class="button secondary" title="Enumerate this program's wildcard assets with subfinder and probe every URL, domain and IP in scope, on the worker in your machine"><svg class="i"><use href="#i-search"/></svg><span class="label">Subdomains</span></button></form>{{end}}
+    {{if and (not readOnly) (not $p.RemovedAt) (eq $p.State "open")}}<form method="post" action="/recon/start"><input type="hidden" name="program" value="{{$p.Platform}}/{{$p.Handle}}"><input type="hidden" name="next" value="/programs/{{$p.Platform}}/{{$p.Handle}}?tab=subdomains"><button type="submit" class="button secondary" title="Enumerate this program's wildcard and root-domain targets with subfinder and probe every URL, subdomain, domain and IP in scope, on the worker in your machine"><svg class="i"><use href="#i-search"/></svg><span class="label">Subdomains</span></button></form>{{end}}
     <details class="tb-menu" data-menu>
       <summary class="button secondary"><svg class="i"><use href="#i-download"/></svg>Burp / ZAP / Caido<svg class="i chev-d"><use href="#i-chev"/></svg></summary>
       <div class="menu">

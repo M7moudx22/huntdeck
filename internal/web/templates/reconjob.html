@@ -7,13 +7,13 @@
     <h2>{{if eq .Job.Kind "program"}}Whole program{{else}}{{.Job.Target}}{{end}}</h2>
     <span class="chip recon-{{.Job.Status}}">{{.Job.Status}}</span>
   </div>
-  <div class="recon-lede">{{template "pname" (plink .Job.Program)}}{{if eq .Job.Kind "program"}}: every in-scope target{{else}}: one target{{end}} · {{num (len .Job.Targets)}} wildcard {{plural (len .Job.Targets) "domain" "domains"}} handed to subfinder{{if .Job.Probes}} and {{num (len .Job.Probes)}} {{plural (len .Job.Probes) "host" "hosts"}} probed directly{{end}}{{if .Job.CIDRs}}, {{num (len .Job.CIDRs)}} IP {{plural (len .Job.CIDRs) "range" "ranges"}} expanded and probed{{end}}{{if .Job.Patterns}}, {{num (len .Job.Patterns)}} wildcard-host {{plural (len .Job.Patterns) "URL" "URLs"}} applied to the hosts found{{end}}.</div>
+  <div class="recon-lede">{{template "pname" (plink .Job.Program)}}{{if eq .Job.Kind "program"}}: every in-scope target{{else}}: one target{{end}} · {{num (len .Job.Targets)}} {{plural (len .Job.Targets) "domain" "domains"}} handed to subfinder{{if .Job.Probes}} and {{num (len .Job.Probes)}} {{plural (len .Job.Probes) "host" "hosts"}} probed directly{{end}}{{if .Job.CIDRs}}, {{num (len .Job.CIDRs)}} IP {{plural (len .Job.CIDRs) "range" "ranges"}} expanded and probed{{end}}{{if .Job.Patterns}}, {{num (len .Job.Patterns)}} wildcard-host {{plural (len .Job.Patterns) "URL" "URLs"}} applied to the hosts found{{end}}.</div>
   <dl class="recon-meta">
     <dt>Queued</dt><dd title="{{datetime .Job.RequestedAt}}">{{ago .Job.RequestedAt}}</dd>
     {{with .Job.StartedAt}}<dt>Started</dt><dd title="{{datetime .}}">{{ago .}}</dd>{{end}}
     {{with .Job.FinishedAt}}<dt>Finished</dt><dd title="{{datetime .}}">{{ago .}}</dd>{{end}}
     {{with .Job.Worker}}<dt>Worker</dt><dd class="mono">{{.}}</dd>{{end}}
-    <dt>Targets</dt><dd class="mono">{{if .Job.Targets}}{{join .Job.Targets ", "}}{{else}}<span class="zero">none: no wildcard in scope</span>{{end}}</dd>
+    <dt>Targets</dt><dd class="mono">{{if .Job.Targets}}{{join .Job.Targets ", "}}{{else}}<span class="zero">none: no wildcard or root domain in scope</span>{{end}}</dd>
     {{if .Job.Probes}}<dt>Probed directly</dt><dd class="mono">{{join .Job.Probes ", "}}</dd>{{end}}
     {{if .Job.CIDRs}}<dt>IP ranges</dt><dd class="mono">{{join .Job.CIDRs ", "}}</dd>{{end}}
     {{if .Job.Patterns}}<dt>Wildcard URLs</dt><dd class="mono">{{range $i, $p := .Job.Patterns}}{{if $i}}<br>{{end}}{{$p.Scheme}}{{if $p.Scheme}}://{{end}}{{$p.Host}}{{$p.Path}}{{end}}</dd>{{end}}

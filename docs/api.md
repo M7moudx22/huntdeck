@@ -7,8 +7,9 @@ There's no login and no token: scripts and curl work as they are against
 your own HuntDeck.
 
 Reconnaissance is run by a worker on the machine with subfinder and httpx,
-not by HuntDeck itself: it enumerates a job's wildcard assets with subfinder,
-probes every URL, domain and IP the job lists with httpx, uploads the
+not by HuntDeck itself: it enumerates a job's wildcard and root-domain assets
+with subfinder, probes every URL, subdomain, domain and IP the job lists with
+httpx, uploads the
 subdomains and what its probe found for each host (status, title, technologies, length, server, CNAME
 and IP, with the screenshot and stored response's paths), and checks in under
 `/api/v1/recon/…`. Its findings are also two plain-text lists across every

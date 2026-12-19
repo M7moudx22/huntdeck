@@ -3,8 +3,8 @@
 
 HuntDeck runs in Docker; subfinder and httpx are on your host (WSL, macOS or
 Linux). This worker asks the HuntDeck API for queued jobs, runs subfinder on
-the wildcard assets, runs httpx on what it found plus the URLs, domains and
-IPs the job lists directly (technologies, titles, status codes, screenshots
+the wildcard and root-domain targets, runs httpx on what it found plus the
+URLs, subdomains, domains and IPs the job lists directly (technologies, titles, status codes, screenshots
 and more), saves both under an output directory on this machine, and uploads
 the subdomains so the dashboard can show them. It uses only the Python
 standard library.
@@ -181,7 +181,7 @@ CIDR_HOSTS = max(0, int(os.environ.get("HUNTDECK_RECON_CIDR_HOSTS", "65536")))
 # addresses of a large range say nothing (they're mostly the network's own
 # reserved space), so probing them would be noise, not coverage.
 IPV6_MAX_ADDRESSES = 4096
-VERSION = "14"
+VERSION = "15"
 MAX_RESULTS = 1000000
 MAX_PROBE_LINES = 200000
 HEARTBEAT_EVERY = 10  # seconds while a run is going; also how soon a stop reaches it
@@ -975,14 +975,22 @@ def read_httpx_index(path, prefix, base):
 
 
 def text_status(line):
-    """The status httpx printed in a line: the first bracket after the URL,
-    as in '200' or '301,404'."""
+    """The status httpx printed in a line: the numeric bracket after the URL
+    ('200' or '301,404'). httpx -probe also prints a [SUCCESS] or [FAILED]
+    marker before the status; skip that marker when present."""
     try:
         rest = line.split(" ", 1)[1]
-        code = rest.split("[", 1)[1].split("]", 1)[0]
     except IndexError:
         return ""
-    return code if code and all(c.isdigit() or c == "," for c in code) else ""
+    for part in rest.split("[")[1:]:
+        code, sep, _ = part.partition("]")
+        if not sep:
+            return ""
+        code = code.strip()
+        if code in ("SUCCESS", "FAILED"):
+            continue
+        return code if code and all(c.isdigit() or c == "," for c in code) else ""
+    return ""
 
 
 def worth_screenshot(status):
@@ -1012,7 +1020,15 @@ def probe_failed(line, data=None):
         if "failed" in data:
             return False
     line = (line or "").strip()
-    return not text_status(line) and line.endswith("[FAILED]")
+    if text_status(line):
+        return False
+    try:
+        rest = line.split(" ", 1)[1].lstrip()
+    except IndexError:
+        return False
+    # Current httpx -probe lines say "[FAILED]" right after the URL; older
+    # lines ended in "[FAILED]" too.
+    return rest.startswith("[FAILED]") or line.endswith("[FAILED]")
 
 
 def probe_status(line, data=None):
@@ -1762,9 +1778,9 @@ def save_latest(job, out_path, results, probe_path):
 
 
 def run_one(job):
-    """Run one job the old way: its own subfinder (wildcards only) and its
-    own httpx (found subdomains plus the direct probes, expanded IP ranges
-    and wildcard-host URL patterns the server listed)."""
+    """Run one job the old way: its own subfinder (the domains to enumerate)
+    and its own httpx (found subdomains plus the direct probes, expanded IP
+    ranges and wildcard-host URL patterns the server listed)."""
     targets = job.get("targets") or []
     probes = job.get("probes") or []
     if not targets and not probes and not (job.get("cidrs") or job.get("patterns")):
@@ -1951,7 +1967,7 @@ def run_batch(jobs):
                     probes.append(p)
         combined = batch_dir / "subs.txt"
         log(f"{batch_name}: {len(jobs)} job(s), "
-            f"{len(targets)} wildcard(s), {len(probes)} direct probe(s), "
+            f"{len(targets)} target(s), {len(probes)} direct probe(s), "
             f"{sum(cidr_count(j) for j in jobs)} range address(es)", job_ids=ids)
         # Check in before starting work: a job paused since the last
         # heartbeat ends the batch here, and a resumed job's id leaves the

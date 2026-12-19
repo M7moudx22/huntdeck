@@ -7,6 +7,15 @@ version.
 
 ## Unreleased
 
+- Recon now also enumerates root domains: a non-wildcard in-scope domain, or
+  a URL whose host is the registrable root domain itself, is handed to
+  subfinder as well as probed as listed. Subdomain targets and URLs whose host
+  is a subdomain are never widened to their parent; wildcards and
+  wildcard-host URLs behave as before.
+- The worker now reads httpx's `-probe` output format (`[SUCCESS] [status]`
+  and `[FAILED]`) correctly, so successful hosts get their status code again
+  and the screenshot pass runs for them instead of capturing nothing. Older
+  lines without the probe marker still parse the same way.
 - Recon’s HTTP probe now records every failed attempt too. The worker adds
   `-probe` to httpx’s main run, so a host that doesn’t answer gets a `FAILED`
   row instead of disappearing; the **Probed** counts, **HTTP probe** tables,

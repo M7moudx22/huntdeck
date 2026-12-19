@@ -77,7 +77,7 @@ import importlib.util, json, os, pathlib, sys, tempfile
 spec = importlib.util.spec_from_file_location("worker", os.environ["WORKER_SCRIPT"])
 w = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(w)
-assert w.VERSION == "14", w.VERSION
+assert w.VERSION == "15", w.VERSION
 args = w.verbose_cli_args(["-silent", "-all", "-v", "-nc", "-no-color", "-t", "50"])
 assert args == ["-all", "-t", "50", "-v", "-nc"], args
 assert "-probe" in w.HTTPX_ARGS, w.HTTPX_ARGS
@@ -87,6 +87,16 @@ assert w.probe_cli_args(["-probe", "-t", "1"]).count("-probe") == 1
 assert w.worth_screenshot("FAILED") is False
 assert w.worth_screenshot("") is False
 assert w.worth_screenshot("200") is True
+assert w.text_status("http://host.example [SUCCESS] [200] [Title]") == "200"
+assert w.text_status("https://host.example [SUCCESS] [301,404] [Title]") == "301,404"
+assert w.text_status("https://host.example [FAILED]") == ""
+assert w.text_status("https://[2001:db8::1]:443 [SUCCESS] [403] [Attention Required! | Cloudflare]") == "403"
+assert w.worth_screenshot(w.text_status("https://host.example [SUCCESS] [403] [Attention Required! | Cloudflare]")) is True
+assert w.worth_screenshot(w.text_status("https://host.example [FAILED]")) is False
+assert w.probe_status("https://host.example [SUCCESS] [403] [Attention Required! | Cloudflare]") == "403"
+assert w.probe_status("https://host.example [FAILED]") == "FAILED"
+assert w.probe_failed("https://host.example [SUCCESS] [200] [FAILED]") is False
+assert w.probe_failed("https://host.example [FAILED]") is True
 with tempfile.TemporaryDirectory() as td:
     root = pathlib.Path(td)
     out = root / "probe.txt"
@@ -94,21 +104,31 @@ with tempfile.TemporaryDirectory() as td:
     out.write_text(
         "http://dead.example [FAILED]\n"
         "https://dead.example [FAILED]\n"
-        "https://live.example [200] [FAILED] [nginx]\n", encoding="utf-8")
+        "https://live.example [200] [FAILED] [nginx]\n"
+        "https://current.example [SUCCESS] [403] [Attention Required! | Cloudflare] "
+        "[5658] [Attention Required! | Cloudflare] [cloudflare] [current.example] [Cloudflare]\n"
+        "https://dead-current.example [FAILED]\n", encoding="utf-8")
     out_json.write_text("\n".join([
         json.dumps({"url": "http://dead.example", "input": "http://dead.example", "failed": True, "status_code": 0}),
         json.dumps({"url": "https://dead.example", "input": "http://dead.example", "failed": True, "status_code": 0}),
         json.dumps({"url": "https://live.example", "input": "https://live.example", "failed": False,
                     "status_code": 200, "title": "FAILED", "webserver": "nginx"}),
+        json.dumps({"url": "https://current.example", "input": "https://current.example", "failed": False,
+                    "status_code": 403, "title": "Attention Required! | Cloudflare", "webserver": "cloudflare"}),
+        json.dumps({"url": "https://dead-current.example", "input": "https://dead-current.example",
+                    "failed": True, "status_code": 0}),
     ]) + "\n", encoding="utf-8")
     rows = w.read_probe_results(out)
-    assert [r["status"] for r in rows] == ["FAILED", "FAILED", "200"], rows
+    assert [r["status"] for r in rows] == ["FAILED", "FAILED", "200", "403", "FAILED"], rows
     assert rows[0]["line"] == "http://dead.example [FAILED]", rows[0]
     assert rows[2]["title"] == "FAILED" and rows[2]["server"] == "nginx", rows[2]
+    assert rows[3]["title"] == "Attention Required! | Cloudflare" and rows[3]["server"] == "cloudflare", rows[3]
     assert w.text_status("http://[::1]:8080 [200] [Local]") == "200"
     hosts, pairs = w.probe_coverage(out, out_json)
     assert w.probe_input_covered("dead.example", hosts, pairs)
     assert w.probe_input_covered("live.example", hosts, pairs)
+    assert w.probe_input_covered("current.example", hosts, pairs)
+    assert w.probe_input_covered("dead-current.example", hosts, pairs)
 assert w.job_log_ids({"id": 7, "_log_job_ids": [7, 8]}) == [7, 8]
 assert w.job_log_ids({"id": 7}) == [7]
 assert w.clean_log_text(" \x00\r\n") == ""

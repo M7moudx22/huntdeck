@@ -91,7 +91,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
     <thead><tr><th>Program</th><th>Target</th><th>Status</th><th class="num">Results</th><th class="num rj-probe">Probed</th><th>Requested</th><th>Output</th><th><span class="sr-only">Open</span></th></tr></thead>
     <tbody>{{range .Jobs}}<tr data-recon-job="{{.ID}}">
       <td>{{template "pname" (plink .Program)}}</td>
-      <td class="mono">{{if eq .Kind "program"}}<span title="Wildcard domains for subfinder: {{if .Targets}}{{join .Targets ", "}}{{else}}none{{end}}{{if .Probes}} · probed directly: {{join .Probes ", "}}{{end}}{{if .CIDRs}} · IP ranges: {{join .CIDRs ", "}}{{end}}{{if .Patterns}} · {{len .Patterns}} wildcard-host {{plural (len .Patterns) "URL" "URLs"}}{{end}}">whole program</span>{{else}}{{.Target}}{{end}}</td>
+      <td class="mono">{{if eq .Kind "program"}}<span title="Domains for subfinder: {{if .Targets}}{{join .Targets ", "}}{{else}}none{{end}}{{if .Probes}} · probed directly: {{join .Probes ", "}}{{end}}{{if .CIDRs}} · IP ranges: {{join .CIDRs ", "}}{{end}}{{if .Patterns}} · {{len .Patterns}} wildcard-host {{plural (len .Patterns) "URL" "URLs"}}{{end}}">whole program</span>{{else}}{{.Target}}{{end}}</td>
       <td><span class="chip recon-{{.Status}}" data-recon-status>{{.Status}}</span></td>
       <td class="num" data-recon-count>{{num .ResultCount}}</td>
       <td class="num rj-probe" data-recon-probe>{{if .ProbeCount}}{{num .ProbeCount}}{{else}}<span class="zero">—</span>{{end}}</td>
@@ -108,7 +108,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
 
 <section class="panel">
   <div class="panel-head"><h2>Queue a run</h2></div>
-  <p class="recon-lede">Pick one or more programs, or queue every program at once. A whole-program run enumerates subdomains only for wildcard assets (<code>*.</code>) and probes every URL, domain, IP and IP range in scope as listed. With a target, only that target is run: a wildcard is enumerated, anything else is probed. A target is checked against the program's in-scope assets, so out-of-scope hosts can't be queued. Every open program is listed: the ones marked <span class="chip">no targets</span> list nothing to enumerate or probe.</p>
+  <p class="recon-lede">Pick one or more programs, or queue every program at once. A whole-program run enumerates subdomains for wildcard assets (<code>*.</code>) and root domains, and probes every URL, domain, IP and IP range in scope as listed. With a target, only that target is run: a wildcard or root domain is enumerated, and anything else is probed. A target is checked against the program's in-scope assets, so out-of-scope hosts can't be queued. Every open program is listed: the ones marked <span class="chip">no targets</span> list nothing to enumerate or probe.</p>
   <form class="recon-search" method="get" action="/recon" role="search">
     <label class="search sm"><svg class="i"><use href="#i-search"/></svg>
       <input type="search" name="pq" value="{{.ProgramQuery}}" placeholder="Filter programs" aria-label="Filter programs" autocomplete="off" spellcheck="false"></label>
@@ -125,7 +125,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
       <thead><tr><th class="rp-pick"><input type="checkbox" data-select-all aria-label="Select every program on this page"></th><th>Program</th><th class="num rp-scope">In scope</th><th class="num rp-finds">Subdomains</th></tr></thead>
       <tbody>{{range .Programs}}<tr>
         <td class="rp-pick">{{if .Domains}}<input class="pick" type="checkbox" name="programs" value="{{.Platform}}/{{.Handle}}" aria-label="Choose {{.Name}}">{{else}}<span class="zero" title="This program lists no host or URL in scope, so there is nothing to enumerate or probe">—</span>{{end}}</td>
-        <td><div class="pn">{{template "ptag" .Platform}}<a class="name" href="/programs/{{.Platform}}/{{.Handle}}?tab=subdomains" title="{{.Name}}">{{.Name}}</a>{{if .Private}} <span class="chip private">private</span>{{end}}{{if ne .State "open"}} <span class="chip {{.State}}">{{.State}}</span>{{end}}{{if not .Domains}} <span class="chip" title="No wildcard, host, URL or IP range in scope: nothing to enumerate or probe">no targets</span>{{end}}</div></td>
+        <td><div class="pn">{{template "ptag" .Platform}}<a class="name" href="/programs/{{.Platform}}/{{.Handle}}?tab=subdomains" title="{{.Name}}">{{.Name}}</a>{{if .Private}} <span class="chip private">private</span>{{end}}{{if ne .State "open"}} <span class="chip {{.State}}">{{.State}}</span>{{end}}{{if not .Domains}} <span class="chip" title="No wildcard, domain, URL or IP range in scope: nothing to enumerate or probe">no targets</span>{{end}}</div></td>
         <td class="num rp-scope">{{num .InScope}}</td>
         <td class="num rp-finds">{{if .Findings}}{{num .Findings}}{{else}}<span class="zero">—</span>{{end}}</td>
       </tr>{{end}}</tbody>
@@ -137,9 +137,9 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
         <input type="text" name="target" placeholder="example.com or https://app.example.com" autocomplete="off" spellcheck="false" maxlength="2048">
       </label>
       <button type="submit" class="button"><svg class="i"><use href="#i-search"/></svg>Queue selected</button>
-      <button type="submit" class="button secondary" name="all" value="1" data-confirm="Queue a run for all {{num .Queueable}} programs that have a target? Wildcard assets are subdomain-enumerated and every URL, domain and IP is probed. Each program gets its own job and the worker runs them 25 at a time."><svg class="i"><use href="#i-search"/></svg>Queue all {{num .Queueable}} programs</button>
+      <button type="submit" class="button secondary" name="all" value="1" data-confirm="Queue a run for all {{num .Queueable}} programs that have a target? Wildcards and root domains are subdomain-enumerated and every URL, domain and IP is probed. Each program gets its own job and the worker runs them 25 at a time."><svg class="i"><use href="#i-search"/></svg>Queue all {{num .Queueable}} programs</button>
     </div>
-    <p class="muted small recon-note">A run enumerates subdomains only for wildcards, then HTTP-probes every URL, domain and IP in scope with httpx. Queue all makes one job per program ({{num .Queueable}} of the {{num .ProgramPager.Total}} open programs matching the filter have something to run); it skips programs with a run already queued, running or paused. It may take a long time for the worker to get through them.</p>
+    <p class="muted small recon-note">A run enumerates subdomains for wildcards and root domains, then HTTP-probes every URL, subdomain, domain and IP in scope with httpx. Queue all makes one job per program ({{num .Queueable}} of the {{num .ProgramPager.Total}} open programs matching the filter have something to run); it skips programs with a run already queued, running or paused. It may take a long time for the worker to get through them.</p>
   </form>
   {{template "pager" .ProgramPager}}
   {{else if .ProgramPager.Beyond}}{{template "past-end" .ProgramPager}}

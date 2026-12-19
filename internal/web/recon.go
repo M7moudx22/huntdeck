@@ -49,7 +49,7 @@ type reconData struct {
 	Programs     []store.ReconProgram
 	ProgramPager pager
 	ProgramQuery string
-	Queueable    int    // open programs with a wildcard to enumerate or a host to probe
+	Queueable    int    // open programs with a domain to enumerate or a host to probe
 	TotalJobs    int    // jobs in every state, for Delete all jobs
 	Next         string // where a queued job returns to: this page as it is
 	Stopped      bool   // the queue is paused and the worker won't take a new job
@@ -1034,7 +1034,7 @@ func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target
 }
 
 // queueAllRecon queues one whole-program run for every open program with a
-// wildcard to enumerate or a host to probe, matching q. ReconScopes already
+// domain to enumerate or a host to probe, matching q. ReconScopes already
 // carries the programs' targets, so this doesn't load each program's page;
 // the jobs go in one transaction.
 func (s *server) queueAllRecon(ctx context.Context, q string) (created, active, invalid int, err error) {
@@ -1087,14 +1087,18 @@ type reconPlan struct {
 // the platform filed them under (HackerOne files "*.example.com" as a URL):
 //
 //   - a wildcard is enumerated by subfinder;
+//   - a root domain or a URL whose host is the root domain ("example.com"
+//     or "https://example.com/app") is enumerated by subfinder as well, and
+//     still probed as listed;
 //   - a URL whose host is a wildcard ("https://*.example.com/x") enumerates
 //     the wildcard's base and applies its path to the hosts found;
 //   - a URL whose path has a wildcard is probed at the path's prefix;
 //   - a domain, URL or IP is probed as listed;
 //   - an IP range is expanded and probed by the worker.
 //
-// Nothing is widened to a parent. allowed, when not nil, keeps only hosts
-// the program's in-scope assets name.
+// Nothing else is widened to a parent: a subdomain target or a URL whose host
+// is a subdomain is only probed. allowed, when not nil, keeps only hosts the
+// program's in-scope assets name.
 func planRecon(targets []scope.Target, allowed map[string]bool) reconPlan {
 	var wildcards, rest []scope.Target
 	var extra []string
@@ -1106,7 +1110,11 @@ func planRecon(targets []scope.Target, allowed map[string]bool) reconPlan {
 			if t.Kind == scope.KindURL {
 				if base, ok := recon.WildcardHost(t.Value); ok {
 					extra = append(extra, base)
+				} else if t.Host != "" && t.Apex != "" && t.Host == t.Apex {
+					extra = append(extra, t.Host)
 				}
+			} else if t.Kind == scope.KindDomain && t.Host != "" && t.Apex != "" && t.Host == t.Apex {
+				extra = append(extra, t.Host)
 			}
 			rest = append(rest, t)
 		}
@@ -1214,7 +1222,7 @@ func exactReconPlan(assetType, kind, raw string, allowed map[string]bool) reconP
 	targets := scope.Targets(at, raw)
 	if len(targets) == 0 {
 		if d, err := recon.NormalizeDomain(raw); err == nil {
-			targets = []scope.Target{{Kind: scope.KindDomain, Value: d, Host: d}}
+			targets = []scope.Target{{Kind: scope.KindDomain, Value: d, Host: d, Apex: scope.RootDomain(d)}}
 		}
 	}
 	return planRecon(targets, allowed)

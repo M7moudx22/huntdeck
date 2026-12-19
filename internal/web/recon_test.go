@@ -732,6 +732,8 @@ func TestReconRunAllTenAtATime(t *testing.T) {
 
 // A platform may file "*.example.com" as a URL (HackerOne does): the target's
 // kind still makes it a wildcard to enumerate, not a host to probe.
+// Root domains (including root-host URLs) are enumerated too, while a
+// subdomain or subdomain URL is only probed.
 func TestReconWildcardFiledAsURL(t *testing.T) {
 	t.Parallel()
 	e := newTestEnv(t)
@@ -766,9 +768,10 @@ func TestReconWildcardFiledAsURL(t *testing.T) {
 }
 
 // A whole-program run is built from the program's scope, whatever types the
-// platform filed its entries under: every in-scope wildcard is enumerated,
-// every in-scope URL, domain and IP is probed, every IP range is expanded by
-// the worker, and out-of-scope entries name nothing to run.
+// platform filed its entries under: every in-scope wildcard and root domain
+// is enumerated, every in-scope URL, subdomain, domain and IP is probed,
+// every IP range is expanded by the worker, and out-of-scope entries name
+// nothing to run.
 func TestReconProgramFollowsScope(t *testing.T) {
 	t.Parallel()
 	entry := func(inScope bool, assetType, id string) store.EntryView {
@@ -790,8 +793,9 @@ func TestReconProgramFollowsScope(t *testing.T) {
 		entry(false, scope.AssetCIDR, "198.51.100.0/24"),
 	}}
 	plan := programReconPlan(p)
-	if !slices.Equal(plan.Domains, []string{"acme.example", "globex.example", "hooli-cdn.example"}) {
-		t.Errorf("domains = %v; want the in-scope wildcards enumerated", plan.Domains)
+	if !slices.Equal(plan.Domains, []string{"acme.example", "globex.example", "hooli-cdn.example",
+		"initech.example", "umbrella.example"}) {
+		t.Errorf("domains = %v; want every in-scope wildcard and root domain enumerated", plan.Domains)
 	}
 	if !slices.Equal(plan.Probes, []string{"203.0.113.9", "https://initech.example/app",
 		"https://umbrella.example/api/", "initech.example"}) {
@@ -806,9 +810,48 @@ func TestReconProgramFollowsScope(t *testing.T) {
 	}
 }
 
+// Root domains and root-host URLs are enumerated as well as probed, while a
+// subdomain target or URL is never widened to its parent.
+func TestReconRootDomainEnumeration(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name       string
+		assetType  string
+		identifier string
+		domains    []string
+		probes     []string
+	}{
+		{"root domain", scope.AssetDomain, "acme.example", []string{"acme.example"}, []string{"acme.example"}},
+		{"root URL", scope.AssetURL, "https://acme.example/app", []string{"acme.example"}, []string{"https://acme.example/app"}},
+		{"subdomain not widened", scope.AssetDomain, "api.acme.example", nil, []string{"api.acme.example"}},
+		{"subdomain URL not widened", scope.AssetURL, "https://api.acme.example/v2", nil, []string{"https://api.acme.example/v2"}},
+		{"wildcard unchanged", scope.AssetWildcard, "*.acme.example", []string{"acme.example"}, nil},
+		{"wildcard-host URL unchanged", scope.AssetURL, "https://*.acme.example/static/*", []string{"acme.example"}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan := planRecon(scope.Targets(tt.assetType, tt.identifier), nil)
+			if !slices.Equal(plan.Domains, tt.domains) {
+				t.Errorf("domains = %v; want %v", plan.Domains, tt.domains)
+			}
+			if !slices.Equal(plan.Probes, tt.probes) {
+				t.Errorf("probes = %v; want %v", plan.Probes, tt.probes)
+			}
+		})
+	}
+	// The chosen-target path uses the same rules.
+	if domains, probes := exactReconTargets(scope.AssetDomain, scope.KindDomain, "acme.example"); !slices.Equal(domains, []string{"acme.example"}) ||
+		!slices.Equal(probes, []string{"acme.example"}) {
+		t.Errorf("root target = %v, %v; want enumerated and probed", domains, probes)
+	}
+	if domains, probes := exactReconTargets(scope.AssetURL, scope.KindURL, "https://api.acme.example/v2"); len(domains) != 0 ||
+		!slices.Equal(probes, []string{"https://api.acme.example/v2"}) {
+		t.Errorf("subdomain URL target = %v, %v; want probed only", domains, probes)
+	}
+}
+
 // A queued program job carries everything it will run: the ranges the worker
 // expands and the wildcard-host URL patterns it applies are in the claim the
-// worker receives, not just the wildcard domains and direct probes.
+// worker receives, not just the domains to enumerate and direct probes.
 func TestReconJobCarriesRangesAndPatterns(t *testing.T) {
 	t.Parallel()
 	e := newTestEnv(t)
@@ -831,6 +874,9 @@ func TestReconJobCarriesRangesAndPatterns(t *testing.T) {
 	job := claim.Job
 	if !slices.Equal(job.Targets, []string{"acme-cdn.example", "acme.example"}) {
 		t.Errorf("targets = %v; want both wildcard bases enumerated", job.Targets)
+	}
+	if len(job.Probes) != 0 { // the wildcard-host URL is a pattern, not a direct probe
+		t.Errorf("probes = %v; want none for wildcard-host URLs", job.Probes)
 	}
 	if !slices.Equal(job.CIDRs, []string{"192.0.2.0/24"}) {
 		t.Errorf("cidrs = %v; want the in-scope range for the worker", job.CIDRs)

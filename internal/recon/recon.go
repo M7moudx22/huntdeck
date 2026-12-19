@@ -117,11 +117,10 @@ func validHostname(s string) bool {
 	return true
 }
 
-// Enumerate returns the domains to hand subfinder for a program's wildcard
-// targets: each target's host, reduced and sorted. The caller passes only
-// targets from wildcard scope entries: HuntDeck enumerates subdomains for
-// those alone, because a URL or a listed host is something to probe, not a
-// parent to widen.
+// Enumerate returns the domains to hand subfinder for targets that name a
+// host to enumerate: each target's host, reduced and sorted. The caller
+// decides which targets qualify (wildcards and root domains, never a
+// subdomain widened to its parent).
 func Enumerate(targets []scope.Target) []string {
 	var out []string
 	for _, t := range targets {
@@ -256,9 +255,11 @@ func CIDRs(targets []scope.Target) []string {
 
 // Probe returns the hosts and URLs httpx should probe for the scope entries
 // the caller passes (everything but wildcards, whose found subdomains are
-// probed instead): a domain's host, a URL, and an IP. A URL whose path has
-// a wildcard is probed at the path's concrete prefix ("https://example.com/
-// api/*" → "https://example.com/api/"). A URL whose host is a wildcard is
+// probed instead): a domain's host, a URL, and an IP. A root domain that is
+// also enumerated stays here so the listed target itself is probed. A URL
+// whose path has a wildcard is probed at the path's concrete prefix
+// ("https://example.com/api/*" → "https://example.com/api/"). A URL whose
+// host is a wildcard is
 // not a probe of its own: URLPatterns hands it to the worker to apply to
 // the hosts subfinder finds. Patterns and CIDR ranges have no single host
 // and are skipped (CIDRs reports the ranges for the worker). The list is
