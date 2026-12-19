@@ -109,7 +109,7 @@ func validTitle(platform string) string {
 	case "hackerone":
 		return "Valid reports in the last 90 days: reports resolved on HackerOne Hacktivity"
 	case "bugcrowd":
-		return "Valid reports in the last 90 days: accepted reports resolved on Bugcrowd CrowdStream"
+		return "Valid reports in the last 90 days: reports accepted on Bugcrowd CrowdStream"
 	}
 	return "Valid reports in the last 90 days"
 }

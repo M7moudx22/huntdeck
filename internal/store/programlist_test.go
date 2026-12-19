@@ -387,6 +387,55 @@ func TestPaid90Estimate(t *testing.T) {
 	}
 }
 
+// Where a platform lists accepted reports (Bugcrowd CrowdStream), valid
+// reports in 90 days are those accepted, resolved or not: programs accept
+// reports long before they resolve them. Resolved90d still counts the
+// resolved ones, and valid ones sort with the resolved counts of others.
+func TestValid90Accepted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, now := listFixture(t)
+	err := s.Write(ctx, func(tx *Tx) error {
+		var id int64
+		if err := tx.tx.QueryRowContext(ctx, `SELECT id FROM programs WHERE handle = 'hooli'`).Scan(&id); err != nil {
+			return err
+		}
+		resolved := now.AddDate(0, 0, -2)
+		for i, ago := range []int{3, 10, 30, 60, 120} { // the last outside the 90 days
+			rep := platform.AcceptedReport{ID: "h" + strconv.Itoa(i), AcceptedAt: now.AddDate(0, 0, -ago)}
+			if i == 0 {
+				rep.ResolvedAt = &resolved
+			}
+			if _, err := tx.SaveAccepted(ctx, id, rep); err != nil {
+				return err
+			}
+		}
+		since := now.AddDate(0, -6, 0)
+		return tx.MarkAcceptedSynced(ctx, id, &since)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, _, err := s.Programs(ctx, ProgramFilter{Sort: "resolved"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	show := func(p *int) string {
+		if p == nil {
+			return "none"
+		}
+		return strconv.Itoa(*p)
+	}
+	var got []string
+	for _, it := range items {
+		got = append(got, it.Handle+" "+show(it.Valid90d())+" resolved "+show(it.Resolved90d))
+	}
+	want := []string{"hooli 4 resolved 1", "acme 1 resolved 1", "globex 0 resolved 0", "initech none resolved none"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 // Where a platform lists no reports but publishes totals of reports and of
 // accepted ones, valid reports in 90 days are estimated as reports received
 // in 90 days × the share accepted, and sort with counted ones.

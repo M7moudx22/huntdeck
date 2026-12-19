@@ -51,7 +51,7 @@ var csvColumns = []csvColumn{
 		return []string{csvInt(p.Reports90d), csvBool(p.Reports90d != nil && p.Reports90dIsEstimate())}
 	}},
 	{"resolved", []string{"valid_reports_90d", "valid_reports_90d_estimated"}, func(p store.ProgramListItem) []string {
-		return []string{csvInt(p.Resolved90d), csvBool(p.Resolved90d != nil && p.Resolved90dEstimated)}
+		return []string{csvInt(p.Valid90d()), csvBool(p.Valid90d() != nil && p.Valid90dEstimated())}
 	}},
 	{"resp", []string{"first_response_hours", "validation_hours"}, func(p store.ProgramListItem) []string {
 		return []string{csvFloat(p.FirstResponseHours), csvFloat(p.ValidationHours)}

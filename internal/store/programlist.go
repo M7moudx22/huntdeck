@@ -435,7 +435,7 @@ func (s *Store) Programs(ctx context.Context, f ProgramFilter) ([]ProgramListIte
 	case "response":
 		order = "response IS NULL, response, lower(p.name)"
 	case "resolved":
-		order = "resolved90 IS NULL, resolved90 DESC, lower(p.name)"
+		order = "COALESCE(accepted90, resolved90) IS NULL, COALESCE(accepted90, resolved90) DESC, lower(p.name)" // Valid90d
 	case "received":
 		order = "ps.reports_90d IS NULL, ps.reports_90d DESC, lower(p.name)"
 	}
@@ -480,6 +480,22 @@ const resumedAt = `(SELECT MAX(c.occurred_at) FROM changes c
 	WHERE c.program_id = p.id AND c.kind = 'state_changed' AND c.field = 'state' AND c.new_value = 'open'
 		AND ` + flipsAround + ` < 3)`
 
+// Valid90d is the valid reports in the last 90 days that the Programs list
+// shows and sorts by: reports accepted where the platform lists them
+// (Bugcrowd CrowdStream, which accepts reports long before it resolves
+// them), else Resolved90d (HackerOne Hacktivity, or the estimate).
+func (it ProgramListItem) Valid90d() *int {
+	if it.Accepted90d != nil {
+		return it.Accepted90d
+	}
+	return it.Resolved90d
+}
+
+// Valid90dEstimated says Valid90d is an estimate (Resolved90dEstimated).
+func (it ProgramListItem) Valid90dEstimated() bool {
+	return it.Accepted90d == nil && it.Resolved90dEstimated
+}
+
 // validEstimate estimates a program's valid reports in 90 days where the
 // platform lists no report dates but publishes all-time totals of reports
 // and of accepted ones (YesWeHack, Intigriti): reports received in 90 days
@@ -498,7 +514,7 @@ const selectProgramList = `
 			ps.bounties_paid_90d, ps.bounties_paid, ps.reports_90d, COALESCE(ps.currency, ''), ` + testAccountsCond + `, p.n_disclosed, ` + resumedAt + ` AS resumed_at,
 			p.hunt_detail, p.ignored, ` + tagsColumn + `, ` + requirementColumns + `,
 			p.currency, p.rewards, p.bounty_min, p.bounty_max, ps.top_bounty_high, ps.reports_7d, ps.reports_month,
-			CASE WHEN p.accepted_since IS NOT NULL THEN (SELECT COUNT(*) FROM accepted_reports a WHERE a.before_window = 0 AND a.program_id = p.id AND a.accepted_at >= ?) END,
+			CASE WHEN p.accepted_since IS NOT NULL THEN (SELECT COUNT(*) FROM accepted_reports a WHERE a.before_window = 0 AND a.program_id = p.id AND a.accepted_at >= ?) END AS accepted90,
 			ps.first_response_hours, ps.validation_hours,
 			(SELECT COUNT(*) FROM scope_entries e WHERE e.program_id = p.id AND e.in_scope = 1 AND e.removed_at IS NULL
 				AND e.added_bound = 0 AND e.added_at >= ?) AS fresh,

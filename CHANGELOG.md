@@ -5,6 +5,15 @@ the API under `/api/v1` and `/api/v2`, the configuration variables and the
 database (upgraded in place on start) stay compatible within a major
 version.
 
+## Unreleased
+
+- Programs: **Valid reports** in the last 90 days counts Bugcrowd programs'
+  accepted reports, resolved or not, as the program page's Accepted · 90 days
+  does. It counted only the resolved ones, which missed most of a program's
+  recent valid reports where it resolves them slowly. Its chart, its sort,
+  the program page's header and the CSV's `valid_reports_90d` follow; the
+  API's `resolved_90d` and `accepted_90d` are unchanged.
+
 ## v1.7.0 (2026-12-11)
 
 - Analytics: a **Per report** tile, what the range's reports earned per

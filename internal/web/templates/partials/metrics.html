@@ -14,7 +14,7 @@
 
 {{define "m-comp"}}{{$p := .}}{{with count .Reports90d}}{{if $p.CountedDays}}{{if $p.Reports90dIsEstimate}}<span title="≈{{.}}. {{countedTitle $p.ProgramListItem "reports received"}}">≈{{.}}</span>{{else}}<span title="{{countedTitle $p.ProgramListItem "reports received"}}">{{.}}</span>{{end}}{{else}}{{.}}{{end}}{{else}}{{if $p.TotalReports}}{{template "collecting" $p}}{{else}}{{template "nodata" $p}}{{end}}{{end}}{{end}}
 
-{{define "m-resolved"}}{{$p := .}}{{with count .Resolved90d}}{{if $p.Resolved90dEstimated}}<span class="est" title="≈{{.}}. {{validEstimateTitle $p.ProgramListItem}}">≈{{.}}</span>{{else}}<span title="{{validTitle $p.Platform}}">{{.}}</span>{{end}}{{else}}{{template "nodata" $p}}{{end}}{{end}}
+{{define "m-resolved"}}{{$p := .}}{{with count .Valid90d}}{{if $p.Valid90dEstimated}}<span class="est" title="≈{{.}}. {{validEstimateTitle $p.ProgramListItem}}">≈{{.}}</span>{{else}}<span title="{{validTitle $p.Platform}}">{{.}}</span>{{end}}{{else}}{{template "nodata" $p}}{{end}}{{end}}
 
 {{define "m-resp"}}{{$p := .}}{{with response .ProgramListItem}}<span title="{{.Title}}">{{.Text}}</span>{{else}}{{template "nodata" $p}}{{end}}{{end}}
 
