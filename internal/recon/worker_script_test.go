@@ -73,13 +73,42 @@ func TestWorkerTerminalLogging(t *testing.T) {
 	defer srv.Close()
 
 	const harness = `
-import importlib.util, os, sys
+import importlib.util, json, os, pathlib, sys, tempfile
 spec = importlib.util.spec_from_file_location("worker", os.environ["WORKER_SCRIPT"])
 w = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(w)
-assert w.VERSION == "13", w.VERSION
+assert w.VERSION == "14", w.VERSION
 args = w.verbose_cli_args(["-silent", "-all", "-v", "-nc", "-no-color", "-t", "50"])
 assert args == ["-all", "-t", "50", "-v", "-nc"], args
+assert "-probe" in w.HTTPX_ARGS, w.HTTPX_ARGS
+probe_args = w.probe_cli_args(["-silent", "-v", "-nc", "-t", "1"])
+assert probe_args == ["-t", "1", "-v", "-nc", "-probe"], probe_args
+assert w.probe_cli_args(["-probe", "-t", "1"]).count("-probe") == 1
+assert w.worth_screenshot("FAILED") is False
+assert w.worth_screenshot("") is False
+assert w.worth_screenshot("200") is True
+with tempfile.TemporaryDirectory() as td:
+    root = pathlib.Path(td)
+    out = root / "probe.txt"
+    out_json = pathlib.Path(str(out) + ".json")
+    out.write_text(
+        "http://dead.example [FAILED]\n"
+        "https://dead.example [FAILED]\n"
+        "https://live.example [200] [FAILED] [nginx]\n", encoding="utf-8")
+    out_json.write_text("\n".join([
+        json.dumps({"url": "http://dead.example", "input": "http://dead.example", "failed": True, "status_code": 0}),
+        json.dumps({"url": "https://dead.example", "input": "http://dead.example", "failed": True, "status_code": 0}),
+        json.dumps({"url": "https://live.example", "input": "https://live.example", "failed": False,
+                    "status_code": 200, "title": "FAILED", "webserver": "nginx"}),
+    ]) + "\n", encoding="utf-8")
+    rows = w.read_probe_results(out)
+    assert [r["status"] for r in rows] == ["FAILED", "FAILED", "200"], rows
+    assert rows[0]["line"] == "http://dead.example [FAILED]", rows[0]
+    assert rows[2]["title"] == "FAILED" and rows[2]["server"] == "nginx", rows[2]
+    assert w.text_status("http://[::1]:8080 [200] [Local]") == "200"
+    hosts, pairs = w.probe_coverage(out, out_json)
+    assert w.probe_input_covered("dead.example", hosts, pairs)
+    assert w.probe_input_covered("live.example", hosts, pairs)
 assert w.job_log_ids({"id": 7, "_log_job_ids": [7, 8]}) == [7, 8]
 assert w.job_log_ids({"id": 7}) == [7]
 assert w.clean_log_text(" \x00\r\n") == ""
@@ -100,8 +129,8 @@ w.flush_logs(10)
 	env := make([]string, 0, len(os.Environ())+5)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "HUNTDECK_URL=") || strings.HasPrefix(kv, "HUNTDECK_WORKER_NAME=") ||
-			strings.HasPrefix(kv, "WORKER_SCRIPT=") || strings.HasPrefix(kv, "NO_PROXY=") ||
-			strings.HasPrefix(kv, "no_proxy=") {
+			strings.HasPrefix(kv, "HUNTDECK_HTTPX_ARGS=") || strings.HasPrefix(kv, "WORKER_SCRIPT=") ||
+			strings.HasPrefix(kv, "NO_PROXY=") || strings.HasPrefix(kv, "no_proxy=") {
 			continue
 		}
 		env = append(env, kv)

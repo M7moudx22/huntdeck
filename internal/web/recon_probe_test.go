@@ -400,7 +400,7 @@ func TestReconProbeClassAndCaptureFilters(t *testing.T) {
 	// The unfiltered page offers a chip per class with what it would leave.
 	_, body = e.do(e.client(), http.MethodGet, "/recon/"+id, nil, nil)
 	for _, want := range []string{"Captured", "2xx <span class=\"muted\">1</span>", "3xx <span class=\"muted\">1</span>",
-		"4xx <span class=\"muted\">1</span>", "No status <span class=\"muted\">1</span>",
+		"4xx <span class=\"muted\">1</span>", "No answer <span class=\"muted\">1</span>",
 		`class="icon-btn probe-visit" href="https://ok.acme.example"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("probe page lacks %q", want)

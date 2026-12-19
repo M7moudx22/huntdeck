@@ -117,8 +117,11 @@ SUBFINDER_CHUNK_JOBS = max(1, int(os.environ.get("HUNTDECK_SUBFINDER_CHUNK_JOBS"
 # A chunk that failed or timed out is tried again (another subfinder round),
 # so one transient source error or timeout doesn't fail the whole batch.
 SUBFINDER_ATTEMPTS = max(1, int(os.environ.get("HUNTDECK_SUBFINDER_ATTEMPTS", "2")))
+# -probe makes httpx print a [FAILED] line for every host and scheme it tried
+# but could not answer, so the dashboard counts every host it probed instead
+# of only the live ones.
 HTTPX_ARGS = shlex.split(os.environ.get(
-    "HUNTDECK_HTTPX_ARGS", "-td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location"))
+    "HUNTDECK_HTTPX_ARGS", "-td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location -probe"))
 HTTPX_TIMEOUT = float(os.environ.get("HUNTDECK_HTTPX_TIMEOUT", "3600"))
 # A large host list is split into chunks so one run doesn't reach its timeout
 # with nothing to show; each chunk gets its own run and its own timeout, and
@@ -178,7 +181,7 @@ CIDR_HOSTS = max(0, int(os.environ.get("HUNTDECK_RECON_CIDR_HOSTS", "65536")))
 # addresses of a large range say nothing (they're mostly the network's own
 # reserved space), so probing them would be noise, not coverage.
 IPV6_MAX_ADDRESSES = 4096
-VERSION = "13"
+VERSION = "14"
 MAX_RESULTS = 1000000
 MAX_PROBE_LINES = 200000
 HEARTBEAT_EVERY = 10  # seconds while a run is going; also how soon a stop reaches it
@@ -384,6 +387,20 @@ def verbose_cli_args(args):
             continue
         out.append(a)
     out.extend(["-v", "-nc"])
+    return out
+
+
+def probe_cli_args(args):
+    """Verbose httpx arguments that also report the probes that failed.
+
+    -probe writes a [FAILED] line for every host and scheme httpx tried but
+    could not answer. Without it a dead subdomain leaves no row at all, so a
+    run's probed count looks far lower than the number of hosts it actually
+    probed.
+    """
+    out = verbose_cli_args(args)
+    if not any(a == "-probe" or a.startswith("-probe=") for a in out):
+        out.append("-probe")
     return out
 
 
@@ -958,29 +975,59 @@ def read_httpx_index(path, prefix, base):
 
 
 def text_status(line):
-    """The status httpx printed in a line: the first bracket, as in
-    '200' or '301,404'."""
+    """The status httpx printed in a line: the first bracket after the URL,
+    as in '200' or '301,404'."""
     try:
-        code = line.split("[", 1)[1].split("]", 1)[0]
+        rest = line.split(" ", 1)[1]
+        code = rest.split("[", 1)[1].split("]", 1)[0]
     except IndexError:
         return ""
     return code if code and all(c.isdigit() or c == "," for c in code) else ""
 
 
 def worth_screenshot(status):
-    """Whether a probed host gets a capture. "all" captures every host;
-    HUNTDECK_HTTPX_SHOT_CODES=answered skips 404, 410 and 5xx pages (most of
-    a run, and rarely worth a screenshot), keeping the pages that answered
-    plus the 401/403 auth walls."""
+    """Whether a probed host gets a capture. A host with no numeric status
+    (a failed probe) is never captured. "all" captures every host that
+    answered; HUNTDECK_HTTPX_SHOT_CODES=answered skips 404, 410 and 5xx pages
+    (most of a run, and rarely worth a screenshot), keeping the pages that
+    answered plus the 401/403 auth walls."""
+    codes = [int(c) for c in str(status).split(",") if c.strip().isdigit()]
+    if not codes:
+        return False
     if HTTPX_SHOT_CODES != "answered":
         return True
-    codes = [int(c) for c in str(status).split(",") if c.strip().isdigit()]
     return any(c < 400 or c in (401, 403) for c in codes)
 
 
 def probe_field(d, key):
     v = d.get(key)
     return "" if v is None else str(v)
+
+
+def probe_failed(line, data=None):
+    """Whether an httpx line or JSON record says the probe failed."""
+    if data is not None:
+        if data.get("failed") is True:
+            return True
+        if "failed" in data:
+            return False
+    line = (line or "").strip()
+    return not text_status(line) and line.endswith("[FAILED]")
+
+
+def probe_status(line, data=None):
+    """The status to show for an httpx line: its codes, FAILED for a failed
+    attempt, or the JSON status code when the text line has no status."""
+    if probe_failed(line, data):
+        return "FAILED"
+    status = text_status(line)
+    if status:
+        return status
+    if data is not None:
+        status = probe_field(data, "status_code")
+        if status and status != "0":
+            return status
+    return ""
 
 
 def widen_probe_files(program_dir):
@@ -1049,7 +1096,7 @@ def read_probe_results(out_path, program_dir=None, json_path=None):
                 out.append({
                     "line": line,
                     "url": url,
-                    "status": text_status(line) or probe_field(d, "status_code"),
+                    "status": probe_status(line, d),
                     "title": probe_field(d, "title"),
                     "length": probe_field(d, "content_length"),
                     "server": probe_field(d, "webserver"),
@@ -1067,7 +1114,7 @@ def read_probe_results(out_path, program_dir=None, json_path=None):
     # No JSON copy (older httpx, or flags that skip it): keep the lines.
     for line in results[:MAX_PROBE_LINES]:
         url = line.split(" ", 1)[0]
-        out.append({"line": line, "url": url, "status": text_status(line),
+        out.append({"line": line, "url": url, "status": probe_status(line),
                     "screenshot": shots.get(url, ""), "response": responses.get(url, "")})
     return out
 
@@ -1341,7 +1388,7 @@ def run_httpx_chunk(job, subs_path, part_out, list_path, hosts, stop):
         write_lines(list_path, hosts)
     except OSError as e:
         return f"could not write the probe list: {e}", False
-    cmd = [HTTPX, *verbose_cli_args(HTTPX_ARGS), "-l", str(list_path), "-o", str(part_out), "-oa"]
+    cmd = [HTTPX, *probe_cli_args(HTTPX_ARGS), "-l", str(list_path), "-o", str(part_out), "-oa"]
     try:
         proc, reader, recent = start_logged_process(cmd, job, "httpx", cwd=subs_path.parent)
     except OSError as e:

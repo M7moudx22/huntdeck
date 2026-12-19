@@ -42,8 +42,9 @@ copy adds yours.
   probes every URL, domain and IP in scope on your own machine (a small
   worker, one command), and
   read what it found on the program's page or all programs at once on
-  Results: each host's status, title, technologies and address, its
-  screenshot on hover and the response httpx stored on click, plus raw
+  Results: each probed host's status (failed attempts marked FAILED), title,
+  technologies and address, its screenshot on hover and the response httpx
+  stored on click, plus raw
   plain-text lists (`/api/v1/results` and `/api/v1/results_httprobe`); each
   run's page has a live terminal with the exact commands and verbose output
   from subfinder and httpx, and the files stay on your disk too.

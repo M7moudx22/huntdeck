@@ -46,8 +46,8 @@ type apiReconCreateJSON struct {
 	AssetType string   `json:"asset_type"` // a scope entry's asset type
 }
 
-// apiReconProbe is one host httpx answered for, as the worker reports it:
-// the fields it printed and where its screenshot and stored response went
+// apiReconProbe is one host httpx tried to probe, as the worker reports it:
+// the fields it printed (or FAILED) and where its screenshot and stored response went
 // (paths are relative to the program's directory under the output root).
 type apiReconProbe struct {
 	Line       string `json:"line"` // httpx's own line, for the download
@@ -69,7 +69,7 @@ type apiReconCompleteJSON struct {
 	OutputPath   string          `json:"output_path"`
 	ProbePath    string          `json:"probe_path,omitempty"`    // where httpx saved its file
 	ProbeError   string          `json:"probe_error,omitempty"`   // why the probe failed, if it did
-	ProbeResults []apiReconProbe `json:"probe_results,omitempty"` // one per host httpx answered
+	ProbeResults []apiReconProbe `json:"probe_results,omitempty"` // one per attempted host
 	Results      []string        `json:"results"`
 }
 

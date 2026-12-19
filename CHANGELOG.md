@@ -7,6 +7,13 @@ version.
 
 ## Unreleased
 
+- Recon’s HTTP probe now records every failed attempt too. The worker adds
+  `-probe` to httpx’s main run, so a host that doesn’t answer gets a `FAILED`
+  row instead of disappearing; the **Probed** counts, **HTTP probe** tables,
+  raw `/api/v1/results_httprobe` export and downloads include those rows,
+  while the **No answer** filter narrows to them. Failed hosts are skipped by
+  the screenshot pass, and a retried chunk only re-probes hosts with no line
+  at all.
 - Every recon job page now has an interactive **Terminal** panel that streams
   the worker's progress, the exact shell-quoted commands it runs for
   `subfinder` and `httpx`, and their live verbose stderr while the job works;

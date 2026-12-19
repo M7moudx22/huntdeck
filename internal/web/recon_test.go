@@ -967,7 +967,7 @@ func TestResultsFilterAndSort(t *testing.T) {
 	}
 	// Each chip counts the hosts it would leave, before the filter applies.
 	for _, want := range []string{"All <span class=\"muted\">4</span>", "2xx <span class=\"muted\">1</span>",
-		"5xx <span class=\"muted\">1</span>", "No status <span class=\"muted\">0</span>"} {
+		"5xx <span class=\"muted\">1</span>", "No answer <span class=\"muted\">0</span>"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("class chips lack %q", want)
 		}
@@ -1446,5 +1446,69 @@ func TestReconTerminalLogsAPIAndPage(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("log download lacks %q; got:\n%s", want, body)
 		}
+	}
+}
+
+// A probe row for a failed attempt is stored, counted, shown in the probe
+// lists as FAILED, matched by the "No answer" filter, and exported with
+// the other httpx lines.
+func TestReconFailedProbeRows(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"program": {"fake/acme"}}, nil)
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("queue = %d", res.StatusCode)
+	}
+	_, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	var claim apiReconClaimJSON
+	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+		t.Fatalf("claim = %s", body)
+	}
+	jobID := claim.Job.ID
+	if res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/"+itoa(jobID)+"/complete", apiReconCompleteJSON{
+		Worker: "wsl", Results: []string{"dead.acme.example", "live.acme.example"},
+		ProbeResults: []apiReconProbe{
+			{Line: "https://dead.acme.example [FAILED]", URL: "https://dead.acme.example", Status: "FAILED"},
+			{Line: "https://live.acme.example [200] [Live] [nginx]", URL: "https://live.acme.example", Status: "200", Title: "Live", Tech: "nginx"},
+		},
+	}); res.StatusCode != http.StatusOK {
+		t.Fatalf("complete = %d: %s", res.StatusCode, body)
+	}
+
+	_, body = doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs/"+itoa(jobID), nil)
+	var job apiReconJob
+	if err := json.Unmarshal([]byte(body), &job); err != nil {
+		t.Fatal(err)
+	}
+	if job.ProbeCount != 2 {
+		t.Errorf("probe_count = %d, want 2 (answered and failed)", job.ProbeCount)
+	}
+
+	_, page := e.do(c, http.MethodGet, "/recon/"+itoa(jobID), nil, nil)
+	for _, want := range []string{"https://dead.acme.example", "FAILED", "https://live.acme.example", "No answer"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("job page lacks %q", want)
+		}
+	}
+
+	_, page = e.do(c, http.MethodGet, "/results?tab=probe", nil, nil)
+	for _, want := range []string{"https://dead.acme.example", `recon-http-none">FAILED`, "https://live.acme.example",
+		`No answer <span class="muted">1</span>`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("Results probe list lacks %q", want)
+		}
+	}
+	_, page = e.do(c, http.MethodGet, "/results?tab=probe&class=none", nil, nil)
+	if !strings.Contains(page, "https://dead.acme.example") || strings.Contains(page, "https://live.acme.example") {
+		t.Error("class=none didn't isolate the failed probe")
+	}
+	_, body = e.do(c, http.MethodGet, "/api/v1/results_httprobe", nil, nil)
+	if !strings.Contains(body, "https://dead.acme.example [FAILED]") || !strings.Contains(body, "https://live.acme.example [200]") {
+		t.Errorf("raw probe list = %q", body)
+	}
+	_, body = e.do(c, http.MethodGet, "/recon/"+itoa(jobID)+"/probe.txt", nil, nil)
+	if !strings.Contains(body, "https://dead.acme.example [FAILED]") {
+		t.Errorf("probe download lacks the failed line: %q", body)
 	}
 }

@@ -90,7 +90,7 @@
 
   {{if or .Job.ProbePath .Job.ProbeError .ProbeTotal}}
   <div class="recon-pane recon-probe" id="probe" role="tabpanel" aria-labelledby="tab-probe" hidden>
-    <p class="recon-summary">{{num .ProbeTotal}} {{plural .ProbeTotal "host" "hosts"}} {{if .RespQuery}}whose response matches “{{.RespQuery}}”{{else}}answered{{end}}{{if .ProbeQuery}} and matching “{{.ProbeQuery}}”{{end}}</p>
+    <p class="recon-summary">{{num .ProbeTotal}} {{plural .ProbeTotal "host" "hosts"}} {{if .RespQuery}}whose response matches “{{.RespQuery}}”{{else}}probed{{end}}{{if .ProbeQuery}} and matching “{{.ProbeQuery}}”{{end}}</p>
   {{with .Job.ProbeError}}<p class="flash err" role="alert">The probe didn't finish: {{.}}</p>{{end}}
   {{if .Job.ProbeCount}}
   <form class="recon-search" method="get" action="/recon/{{.Job.ID}}" role="search">

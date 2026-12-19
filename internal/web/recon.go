@@ -259,7 +259,7 @@ func (s *server) reconJob(w http.ResponseWriter, r *http.Request) {
 		}
 		label := k + "xx"
 		if k == "none" {
-			label = "No status"
+			label = "No answer"
 		}
 		classChips = append(classChips, probeClassChip{Key: k, Label: label, Count: classCounts[k], On: probeClass == k})
 	}

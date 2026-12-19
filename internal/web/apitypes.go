@@ -90,7 +90,7 @@ type apiReconJob struct {
 	Patterns    []apiReconPattern `json:"patterns,omitempty"`    // URL paths the worker applies to enumerated hosts
 	Status      string            `json:"status"`                // queued, running, paused, done, failed or canceled
 	Results     int               `json:"results"`
-	ProbeCount  int               `json:"probe_count,omitempty"` // httpx output lines the probe returned
+	ProbeCount  int               `json:"probe_count,omitempty"` // httpx output rows, including failed attempts
 	OutputPath  string            `json:"output_path,omitempty"` // where the worker saved its file
 	ProbePath   string            `json:"probe_path,omitempty"`  // where httpx saved the run's HTTP probe
 	ProbeError  string            `json:"probe_error,omitempty"` // why the HTTP probe failed, if it did

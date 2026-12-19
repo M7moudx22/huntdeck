@@ -19,12 +19,13 @@
 .chip.recon-canceled { background: var(--surface-3); color: var(--muted); }
 .chip.recon-on, .chip.recon-done, .chip.recon-off, .chip.recon-queued, .chip.recon-running,
 .chip.recon-paused, .chip.recon-failed, .chip.recon-canceled,
-.chip.recon-http-2, .chip.recon-http-3, .chip.recon-http-4, .chip.recon-http-5 {
+.chip.recon-http-2, .chip.recon-http-3, .chip.recon-http-4, .chip.recon-http-5, .chip.recon-http-none {
   gap: 5px; height: 22px; padding: 0 9px 0 8px; border-radius: 999px;
   border: 1px solid color-mix(in srgb, currentColor 24%, transparent); font-weight: 650; }
 .chip.recon-on::before, .chip.recon-done::before, .chip.recon-off::before, .chip.recon-queued::before,
 .chip.recon-running::before, .chip.recon-paused::before, .chip.recon-failed::before, .chip.recon-canceled::before,
-.chip.recon-http-2::before, .chip.recon-http-3::before, .chip.recon-http-4::before, .chip.recon-http-5::before {
+.chip.recon-http-2::before, .chip.recon-http-3::before, .chip.recon-http-4::before, .chip.recon-http-5::before,
+.chip.recon-http-none::before {
   content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor;
   box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 16%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
@@ -93,6 +94,7 @@
 .chip.recon-http-3 { background: var(--info-weak); color: var(--info); }
 .chip.recon-http-4 { background: var(--warn-weak); color: var(--warn); }
 .chip.recon-http-5 { background: var(--bad-weak); color: var(--bad); }
+.chip.recon-http-none { background: var(--surface-3); color: var(--muted); }
 .recon-probes .probe-port { width: 74px; font-variant-numeric: tabular-nums; }
 .recon-probes .probe-shot[data-probe-shot] { border-bottom: 1px dotted var(--muted); }
 .recon-probes .probe-status { width: 152px; }

@@ -146,7 +146,7 @@ func (d reconJobData) WithoutResponseQuery() string {
 
 // probeClassChip is one status filter above a run's probe table.
 type probeClassChip struct {
-	Key   string // "2".."5", or "none" for a host without a status
+	Key   string // "2".."5", or "none" for an unanswered or failed probe
 	Label string
 	Count int
 	On    bool
@@ -162,7 +162,7 @@ func probeClassKey(class string) bool {
 }
 
 // probeClassOf is a status's class: its first digit, or "none" when httpx
-// gave it nothing.
+// gave it no answer (empty or FAILED).
 func probeClassOf(status string) string {
 	if status == "" || status[0] < '1' || status[0] > '5' {
 		return "none"
@@ -170,7 +170,7 @@ func probeClassOf(status string) string {
 	return status[:1]
 }
 
-// reconProbeView is one host the HTTP probe answered for, with links to the
+// reconProbeView is one host the HTTP probe tried, with links to the
 // screenshot and stored response the worker saved for it.
 type reconProbeView struct {
 	Seq      int
@@ -189,10 +189,11 @@ type reconProbeView struct {
 	RespURL  string // "" when httpx stored no response
 }
 
-// probeStatusClass is the chip class for a status like "200" or "301,404".
+// probeStatusClass is the chip class for a status like "200" or "301,404",
+// or "none" for a status with no answer (FAILED).
 func probeStatusClass(status string) string {
 	if status == "" || status[0] < '1' || status[0] > '5' {
-		return ""
+		return "none"
 	}
 	return status[:1]
 }

@@ -203,9 +203,15 @@ worker probes the run's subdomains plus every host and URL the job lists
 directly with [httpx][httpx], and saves its output beside the run's file:
 
 ```sh
-httpx -td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location \
+httpx -td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location -probe \
   -l <run>_subs.txt -o <run>_subs_httpx.txt -oa
 ```
+
+`-probe` is always added to the main probe, even when you replace
+`HUNTDECK_HTTPX_ARGS`, so every host and scheme httpx tries gets a row: a
+live answer with its status, or `[FAILED]`. Without it dead subdomains left
+no line, making the probed count look much lower than the number of hosts
+the worker actually probed.
 
 The combined host list (found subdomains, direct probe targets, the addresses
 of every IP range and the URLs of wildcard-host patterns) is split into
@@ -261,23 +267,26 @@ from what it copied, so the page finds each host's response.
 
 - **Output:** `<HUNTDECK_SUBDOMAIN_DIR>/<platform>/<program>/<job-id>_<what>_subs_httpx.txt`,
   with a whole-program run also writing `latest_subs_httpx.txt`.
-- **On the run's page:** a table of the hosts httpx answered, 100 per page
+- **On the run's page:** a table of the hosts httpx probed (failed attempts
+  shown as `FAILED`), 100 per page
   with Previous/Next, one column per field: Host, Port, Status, Title, Tech,
   Length, Server, CNAME and IP. Only the status is coloured, so a 403 reads
   orange and a 200 green at a glance; the rest of the row stays plain. It has
   its own filter (host, title, technology, IP, …), a **View all list** button
   that puts every host on one page (with **Show 100 per page** to go back),
   and a `.txt` download of httpx's own lines; the run's row on the Recon page
-  counts the hosts answered. Up to 200,000 hosts are kept, each line cut to 4,000 characters;
+  counts every host it probed, including failed attempts (shown as `FAILED`).
+  Up to 200,000 hosts are kept, each line cut to 4,000 characters;
   the file on disk keeps the full output. A run keeps up to 1,000,000
   subdomains.
 - **Sorting:** click a column's header to sort by it, and again to reverse
   the order (Status is the default). Blanks stay at the bottom either way,
   and the filter, response search and order carry into Previous/Next.
 - **Narrowing by status or capture:** chips above the table leave only one
-  status class (2xx, 3xx, 4xx, 5xx, no status) or only the hosts this run
+  status class (2xx, 3xx, 4xx, 5xx, no answer) or only the hosts this run
   captured, each with how many hosts it would show; they combine with the
-  host and response searches. Every row also has small buttons that open the
+  host and response searches. Failed probes (status `FAILED`) are in **No
+  answer**. Every row also has small buttons that open the
   live host in a new tab or copy its address.
 - **Searching stored responses:** the box above the table searches the
   response httpx saved for every host, as plain words (all of them, in any order) or, ticked **Regex**,
@@ -324,9 +333,10 @@ from what it copied, so the page finds each host's response.
 - **Failure:** a probe that fails (httpx missing, a timeout with no useful
   output) doesn't fail the run: its subdomains are still saved, and the job
   page says why the probe didn't finish. A timeout that already wrote useful
-  output keeps that output and retries the hosts it left unprobed; an error is
-  shown only for hosts still missing after the attempts.
-  `HUNTDECK_HTTPX=off` skips probing entirely.
+  output keeps that output (including `[FAILED]` rows) and retries only the
+  hosts that have no line at all; an error is shown only for hosts still
+  missing after the attempts. Failed hosts are never sent to the screenshot
+  pass. `HUNTDECK_HTTPX=off` skips probing entirely.
 
 ### Where results are saved
 
@@ -430,7 +440,8 @@ recon pages or terminal API.
   across runs, when each was first and last seen, and the runs themselves. It
   also offers **Download all .txt**.
 - **Results** (`/results`): every program's subdomains in one list, and every
-  host each program's newest HTTP probe answered, behind **Subdomains** and
+  host each program's newest HTTP probe tried (failed attempts marked
+  `FAILED`), behind **Subdomains** and
   **HTTP probe** tabs. Program checkboxes with a **Select all** box narrow
   both lists, and a search filters them. Its buttons open the raw lists:
   `GET /api/v1/results` (every subdomain, one per line, deduplicated) and

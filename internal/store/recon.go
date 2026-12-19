@@ -1777,14 +1777,14 @@ func (s *Store) ReconJobStatusCounts(ctx context.Context) (map[string]int, error
 }
 
 // reconProbeClassWhere narrows the Results page's probes to one status
-// class: a digit for statuses that start with it, or "none" for a host
-// httpx gave no status.
+// class: a digit for statuses that start with it, or "none" for a host httpx
+// could not answer (an empty status, or FAILED).
 func reconProbeClassWhere(class string) (string, []any) {
 	switch class {
 	case "1", "2", "3", "4", "5":
 		return ` AND substr(pl.status, 1, 1) = ?`, []any{class}
 	case "none":
-		return ` AND pl.status = ''`, nil
+		return ` AND substr(pl.status, 1, 1) NOT IN ('1', '2', '3', '4', '5')`, nil
 	}
 	return "", nil
 }
@@ -1847,7 +1847,8 @@ func (s *Store) ReconAllProbeClasses(ctx context.Context, f ReconResultsFilter) 
 		args = append(args, f.Query)
 	}
 	rows, err := s.db.R.QueryContext(ctx, reconLatestProbeJobs+`
-		SELECT CASE WHEN pl.status = '' THEN 'none' ELSE substr(pl.status, 1, 1) END AS class, COUNT(*)
+		SELECT CASE WHEN substr(pl.status, 1, 1) IN ('1', '2', '3', '4', '5')
+			THEN substr(pl.status, 1, 1) ELSE 'none' END AS class, COUNT(*)
 		FROM latest l
 		JOIN recon_jobs j ON j.id = l.job_id
 		JOIN recon_probe_lines pl ON pl.job_id = j.id

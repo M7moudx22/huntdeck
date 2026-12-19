@@ -1,7 +1,7 @@
 {{define "topbar-title"}}<h1>Results</h1>{{end}}
 
 {{/* Every program's recon results in one list: the subdomains found across
-   runs, and the hosts the newest HTTP probe answered. The raw lists are the
+   runs, and the hosts the newest HTTP probe tried. The raw lists are the
    API's plain-text exports. */}}
 {{define "content"}}{{with .Data}}
 <div class="recon">
@@ -13,7 +13,7 @@
       <a class="fchip{{if eq .Tab "probe"}} on{{end}}" href="{{.ProbeURL}}">HTTP probe <span class="muted">{{num .ProbesTotal}}</span></a>
     </span>
   </div>
-  <p class="recon-lede">Every program's subdomains, and the hosts its newest HTTP probe answered. The raw lists are plain text, one entry per line, ready to pipe.</p>
+  <p class="recon-lede">Every program's subdomains, and every host its newest HTTP probe tried, including failed attempts marked FAILED. The raw lists are plain text, one entry per line, ready to pipe.</p>
   <div class="recon-actions">
     <a class="button secondary small" href="/api/v1/results" target="_blank" rel="noopener"><svg class="i"><use href="#i-download"/></svg>Every subdomain (.txt)</a>
     <a class="button secondary small" href="/api/v1/results_httprobe" target="_blank" rel="noopener"><svg class="i"><use href="#i-download"/></svg>Every probed host (.txt)</a>
@@ -64,7 +64,7 @@
       <span class="recon-filters">
         <a class="fchip{{if eq .Class ""}} on{{end}}" href="{{.FilterURL "class" ""}}">All <span class="muted">{{num .ProbeAllTotal}}</span></a>
         {{range $c := (list "2" "3" "4" "5")}}<a class="fchip{{if eq $.Data.Class $c}} on{{end}}" href="{{$.Data.FilterURL "class" $c}}">{{$c}}xx <span class="muted">{{num (index $.Data.ClassCounts $c)}}</span></a>{{end}}
-        <a class="fchip{{if eq .Class "none"}} on{{end}}" href="{{.FilterURL "class" "none"}}">No status <span class="muted">{{num (index .ClassCounts "none")}}</span></a>
+        <a class="fchip{{if eq .Class "none"}} on{{end}}" href="{{.FilterURL "class" "none"}}">No answer <span class="muted">{{num (index .ClassCounts "none")}}</span></a>
       </span>
       <span class="grow"></span>
       <span class="muted small">Click a column to sort it</span>
