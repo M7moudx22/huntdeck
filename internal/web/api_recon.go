@@ -347,6 +347,21 @@ func (s *server) apiReconClaim(w http.ResponseWriter, r *http.Request) {
 		s.apiServerError(w, r, err)
 		return
 	}
+	if j != nil && j.Kind == store.ReconProgramJob {
+		// A whole-program job runs what's in scope now, not the snapshot from
+		// when it was queued: scope entries added since (or root domains the
+		// planner now enumerates in jobs queued before that change) are
+		// included. If the program can't be read, its saved plan still runs.
+		if p, err := s.Store.Program(r.Context(), j.Program.Platform, j.Program.Handle); err == nil {
+			if plan := programReconPlan(p); plan.hasWork() {
+				if err := s.Store.UpdateReconJobPlan(r.Context(), j.ID, plan.Domains, plan.Probes, plan.CIDRs, plan.Patterns); err != nil {
+					s.Log.Warn("recon claim: refresh job plan", "job", j.ID, "error", err)
+				} else {
+					j.Targets, j.Probes, j.CIDRs, j.Patterns = plan.Domains, plan.Probes, plan.CIDRs, plan.Patterns
+				}
+			}
+		}
+	}
 	out := apiReconClaimJSON{}
 	if j != nil {
 		job := reconJobJSON(*j)

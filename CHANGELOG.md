@@ -11,7 +11,9 @@ version.
   a URL whose host is the registrable root domain itself, is handed to
   subfinder as well as probed as listed. Subdomain targets and URLs whose host
   is a subdomain are never widened to their parent; wildcards and
-  wildcard-host URLs behave as before.
+  wildcard-host URLs behave as before. Whole-program jobs already queued are
+  replanned from the program's current scope when the worker claims them, so
+  they pick this up too (a job already running keeps its plan).
 - The worker now reads httpx's `-probe` output format (`[SUCCESS] [status]`
   and `[FAILED]`) correctly, so successful hosts get their status code again
   and the screenshot pass runs for them instead of capturing nothing. Older

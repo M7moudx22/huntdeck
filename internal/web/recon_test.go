@@ -849,6 +849,52 @@ func TestReconRootDomainEnumeration(t *testing.T) {
 	}
 }
 
+// A whole-program job queued before the scope changed (or before root domains
+// were enumerated) is planned again when the worker claims it, so it runs the
+// program's current in-scope targets.
+func TestReconClaimRefreshesProgramPlan(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t)
+	c := e.client()
+	res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{"program": {"fake/acme"}}, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?msg=recon-queued" {
+		t.Fatalf("queue = %d, %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	// While the job waits, the program gains a root domain and a root-host URL.
+	e.fake.SetScope("acme",
+		platform.ScopeEntry{PlatformID: "1", InScope: true, AssetType: scope.AssetWildcard, Identifier: "*.acme.example"},
+		platform.ScopeEntry{PlatformID: "2", InScope: false, AssetType: scope.AssetURL, Identifier: "admin.acme.example"},
+		platform.ScopeEntry{PlatformID: "4", InScope: true, AssetType: scope.AssetURL, Identifier: "https://api.acme.example/v2"},
+		platform.ScopeEntry{PlatformID: "5", InScope: true, AssetType: scope.AssetDomain, Identifier: "initech.example"},
+		platform.ScopeEntry{PlatformID: "6", InScope: true, AssetType: scope.AssetURL, Identifier: "https://umbrella.example/app"})
+	if _, err := e.syncer.Poll(context.Background(), e.fake, syncer.Options{Mode: syncer.ModeFull, Trigger: "manual"}); err != nil {
+		t.Fatalf("poll updated scope: %v", err)
+	}
+	res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("claim = %d: %s", res.StatusCode, body)
+	}
+	var claim apiReconClaimJSON
+	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
+		t.Fatalf("claim = %s", body)
+	}
+	if !slices.Equal(claim.Job.Targets, []string{"acme.example", "initech.example", "umbrella.example"}) {
+		t.Errorf("targets = %v; want every current wildcard and root domain", claim.Job.Targets)
+	}
+	for _, want := range []string{"https://api.acme.example/v2", "initech.example", "https://umbrella.example/app"} {
+		if !slices.Contains(claim.Job.Probes, want) {
+			t.Errorf("probes = %v; missing %q", claim.Job.Probes, want)
+		}
+	}
+	// The refreshed plan is what the job page and later reads show.
+	res, body = doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs/"+itoa(claim.Job.ID), nil)
+	var stored apiReconJob
+	if res.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &stored) != nil ||
+		!slices.Equal(stored.Targets, claim.Job.Targets) {
+		t.Errorf("stored job = %s", body)
+	}
+}
+
 // A queued program job carries everything it will run: the ranges the worker
 // expands and the wildcard-host URL patterns it applies are in the claim the
 // worker receives, not just the domains to enumerate and direct probes.

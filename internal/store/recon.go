@@ -408,6 +408,44 @@ func (s *Store) RequeueReconJobs(ctx context.Context, worker string) (int64, err
 	return n, err
 }
 
+// UpdateReconJobPlan replaces a running job's plan with freshly computed
+// targets, probes, ranges and URL patterns. A whole-program job is planned
+// again when a worker claims it, so a run queued before its program's scope
+// (or the planner) changed still covers what is in scope now.
+func (s *Store) UpdateReconJobPlan(ctx context.Context, id int64, targets, probes, cidrs []string, patterns []recon.ProbePattern) error {
+	t, err := json.Marshal(targets)
+	if err != nil {
+		return fmt.Errorf("encode recon targets: %w", err)
+	}
+	p, err := json.Marshal(probes)
+	if err != nil {
+		return fmt.Errorf("encode recon probes: %w", err)
+	}
+	c, err := json.Marshal(cidrs)
+	if err != nil {
+		return fmt.Errorf("encode recon CIDRs: %w", err)
+	}
+	u, err := json.Marshal(patterns)
+	if err != nil {
+		return fmt.Errorf("encode recon URL patterns: %w", err)
+	}
+	return s.Write(ctx, func(tx *Tx) error {
+		res, err := tx.tx.ExecContext(ctx, `
+			UPDATE recon_jobs SET targets = ?, probe_targets = ?, cidr_targets = ?, url_patterns = ?
+			WHERE id = ? AND status = ?`, string(t), string(p), string(c), string(u), id, ReconRunning)
+		if err != nil {
+			return fmt.Errorf("update recon job plan: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			if err != nil {
+				return err
+			}
+			return ErrReconNotRunning
+		}
+		return nil
+	})
+}
+
 // ClaimReconJob takes the oldest queued job for a worker, marks it running
 // and returns it; nil when there's none. A job left running for longer
 // than reconStaleAfter (a worker that died) goes back in the queue first. A

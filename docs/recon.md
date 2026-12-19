@@ -38,7 +38,10 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
 - **Per program.** The **Subdomains** button in a program's header, and
   **Run full program** on its Subdomains tab, queue the program at once:
   subfinder for its wildcard and root-domain targets, httpx for every URL,
-  subdomain, domain and IP in scope.
+  subdomain, domain and IP in scope. A whole-program job is planned again
+  from the program's current scope when the worker claims it, so changes made
+  while it waits (and root domains in jobs queued before this behaviour) are
+  included.
 - **Several programs.** The Recon page (`/recon`) has a program picker with
   checkboxes, a **Select all** box in its header, and an optional target; the
   picker pages through every open program 100 at a time, with Previous / Next

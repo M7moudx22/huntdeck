@@ -3914,7 +3914,7 @@
         ],
         "operationId": "claimReconJob",
         "summary": "Claim a recon job",
-        "description": "A worker takes the oldest queued job and marks it running; job is null when the queue is empty. A job left running for over two hours goes back in the queue first, so a worker that died doesn't block it.",
+        "description": "A worker takes the oldest queued job and marks it running; job is null when the queue is empty. A whole-program job's targets, probes, ranges and URL patterns are planned again from the program's current scope, so the claimed job reflects changes made while it was queued. A job left running for over two hours goes back in the queue first, so a worker that died doesn't block it.",
         "requestBody": {
           "required": true,
           "content": {
