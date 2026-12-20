@@ -499,12 +499,15 @@ func TestReconWorkersAndPrograms(t *testing.T) {
 		t.Errorf("workers after prune = %+v, %v; want only new", workers, err)
 	}
 
-	progs, total, err := s.ReconPrograms(ctx, "init", 10, 0)
+	progs, total, err := s.ReconPrograms(ctx, "init", "", 10, 0)
 	if err != nil || total != 1 || len(progs) != 1 || progs[0].Handle != "initech" {
 		t.Fatalf("programs = %+v (%d), %v", progs, total, err)
 	}
-	if _, total, err := s.ReconPrograms(ctx, "missing", 10, 0); err != nil || total != 0 {
+	if _, total, err := s.ReconPrograms(ctx, "missing", "", 10, 0); err != nil || total != 0 {
 		t.Errorf("filtered programs = %d, %v; want 0", total, err)
+	}
+	if _, total, err := s.ReconPrograms(ctx, "", "other", 10, 0); err != nil || total != 0 {
+		t.Errorf("other-platform programs = %d, %v; want 0", total, err)
 	}
 }
 
@@ -708,13 +711,15 @@ func TestReconProgramsAndScopes(t *testing.T) {
 	s := newTestStore(t, func() time.Time { return now })
 	ids := map[string]int64{}
 	if err := s.Write(ctx, func(tx *Tx) error {
-		for _, h := range []string{"acme", "globex", "hooli"} {
-			id, err := tx.UpsertProgram(ctx, "fake", platform.Program{
-				Handle: h, Name: h, URL: "https://" + h + ".example/", State: "open"})
+		for _, p := range []struct{ platformName, handle string }{
+			{"fake", "acme"}, {"fake", "globex"}, {"other", "hooli"},
+		} {
+			id, err := tx.UpsertProgram(ctx, p.platformName, platform.Program{
+				Handle: p.handle, Name: p.handle, URL: "https://" + p.handle + ".example/", State: "open"})
 			if err != nil {
 				return err
 			}
-			ids[h] = id
+			ids[p.handle] = id
 		}
 		return nil
 	}); err != nil {
@@ -743,7 +748,7 @@ func TestReconProgramsAndScopes(t *testing.T) {
 		ids["globex"])
 	exec(`UPDATE programs SET n_in_scope = 1 WHERE id IN (?, ?)`, ids["acme"], ids["globex"])
 
-	programs, total, err := s.ReconPrograms(ctx, "", 10, 0)
+	programs, total, err := s.ReconPrograms(ctx, "", "", 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -757,15 +762,35 @@ func TestReconProgramsAndScopes(t *testing.T) {
 	if !got["acme"] || !got["globex"] || got["hooli"] {
 		t.Errorf("domains = %v; want acme and globex only", got)
 	}
-	if n, err := s.ReconQueueableCount(ctx, ""); err != nil || n != 2 {
+	// Platform filtering narrows the picker, its queueable count and the
+	// scopes queue-all uses, together.
+	if progs, total, err := s.ReconPrograms(ctx, "", "fake", 10, 0); err != nil || total != 2 || len(progs) != 2 {
+		t.Errorf("fake programs = %+v (%d), %v; want acme and globex", progs, total, err)
+	}
+	if progs, total, err := s.ReconPrograms(ctx, "", "other", 10, 0); err != nil || total != 1 || len(progs) != 1 || progs[0].Handle != "hooli" {
+		t.Errorf("other programs = %+v (%d), %v; want hooli", progs, total, err)
+	}
+	if n, err := s.ReconQueueableCount(ctx, "", ""); err != nil || n != 2 {
 		t.Errorf("queueable = %d, %v; want 2", n, err)
 	}
-	scopes, err := s.ReconScopes(ctx, "")
+	if n, err := s.ReconQueueableCount(ctx, "", "fake"); err != nil || n != 2 {
+		t.Errorf("fake queueable = %d, %v; want 2", n, err)
+	}
+	if n, err := s.ReconQueueableCount(ctx, "", "other"); err != nil || n != 0 {
+		t.Errorf("other queueable = %d, %v; want 0", n, err)
+	}
+	scopes, err := s.ReconScopes(ctx, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(scopes) != 2 {
 		t.Fatalf("scopes = %+v; want acme and globex", scopes)
+	}
+	if scopes, err := s.ReconScopes(ctx, "", "fake"); err != nil || len(scopes) != 2 {
+		t.Errorf("fake scopes = %+v, %v; want acme and globex", scopes, err)
+	}
+	if scopes, err := s.ReconScopes(ctx, "", "other"); err != nil || len(scopes) != 0 {
+		t.Errorf("other scopes = %+v, %v; want none", scopes, err)
 	}
 	if err := s.CreateReconJobs(ctx, []ReconJob{
 		{ProgramID: ids["acme"], Kind: ReconProgramJob, Targets: []string{"acme.example"}},

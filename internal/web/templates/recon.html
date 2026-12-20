@@ -42,12 +42,12 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
     <span class="chip recon-queued" data-recon-control-purge title="The worker deletes its saved screenshots and responses when it next checks in"{{if not .PurgePending}} hidden{{end}}>delete files pending</span>
   </div>
   <div class="recon-totals">
-    <a class="fchip" href="/recon?status=queued{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the queued jobs"><b data-recon-total="queued">{{num (index .StatusCounts "queued")}}</b> queued</a>
-    <a class="fchip" href="/recon?status=running{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the running jobs"><b data-recon-total="running">{{num (index .StatusCounts "running")}}</b> running</a>
-    <a class="fchip" href="/recon?status=paused{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the paused jobs"><b data-recon-total="paused">{{num (index .StatusCounts "paused")}}</b> paused</a>
-    <a class="fchip" href="/recon?status=done{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the finished jobs"><b data-recon-total="done">{{num (index .StatusCounts "done")}}</b> done</a>
-    <a class="fchip" href="/recon?status=failed{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the failed jobs"><b data-recon-total="failed">{{num (index .StatusCounts "failed")}}</b> failed</a>
-    <a class="fchip" href="/recon?status=canceled{{if .ProgramQuery}}&amp;pq={{.ProgramQuery}}{{end}}" title="Show the canceled jobs"><b data-recon-total="canceled">{{num (index .StatusCounts "canceled")}}</b> canceled</a>
+    <a class="fchip" href="{{.StatusURL "queued"}}" title="Show the queued jobs"><b data-recon-total="queued">{{num (index .StatusCounts "queued")}}</b> queued</a>
+    <a class="fchip" href="{{.StatusURL "running"}}" title="Show the running jobs"><b data-recon-total="running">{{num (index .StatusCounts "running")}}</b> running</a>
+    <a class="fchip" href="{{.StatusURL "paused"}}" title="Show the paused jobs"><b data-recon-total="paused">{{num (index .StatusCounts "paused")}}</b> paused</a>
+    <a class="fchip" href="{{.StatusURL "done"}}" title="Show the finished jobs"><b data-recon-total="done">{{num (index .StatusCounts "done")}}</b> done</a>
+    <a class="fchip" href="{{.StatusURL "failed"}}" title="Show the failed jobs"><b data-recon-total="failed">{{num (index .StatusCounts "failed")}}</b> failed</a>
+    <a class="fchip" href="{{.StatusURL "canceled"}}" title="Show the canceled jobs"><b data-recon-total="canceled">{{num (index .StatusCounts "canceled")}}</b> canceled</a>
     <span class="recon-live" title="This panel follows the queue while the page is open"><span data-recon-control-updated>live</span></span>
   </div>
   <p class="recon-lede">Click a count to filter the jobs below.</p>
@@ -65,6 +65,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
     <form method="post" action="/recon/start" data-confirm="Queue a whole-program run for all {{num .Queueable}} programs that have something in scope? The worker runs them 25 at a time.">
       <input type="hidden" name="next" value="{{.Next}}">
       <input type="hidden" name="pq" value="{{.ProgramQuery}}">
+      <input type="hidden" name="platform" value="{{.ProgramPlatform}}">
       <input type="hidden" name="all" value="1">
       <input type="hidden" name="parallel" value="25">
       <button type="submit" class="button" data-recon-control-button="run"{{if not .Queueable}} disabled{{end}}><svg class="i"><use href="#i-search"/></svg>Run all programs</button>
@@ -139,13 +140,21 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
     <label class="search sm"><svg class="i"><use href="#i-search"/></svg>
       <input type="search" name="pq" value="{{.ProgramQuery}}" placeholder="Filter programs" aria-label="Filter programs" autocomplete="off" spellcheck="false"></label>
     {{with .Status}}<input type="hidden" name="status" value="{{.}}">{{end}}
+    {{if .ProgramPlatform}}<input type="hidden" name="platform" value="{{.ProgramPlatform}}">{{end}}
     <button type="submit" class="button secondary small">Filter</button>
-    {{if .ProgramQuery}}<a class="link small" href="/recon">Clear</a>{{end}}
+    {{if .ProgramQuery}}<a class="link small" href="{{.ClearProgramQueryURL}}">Clear</a>{{end}}
   </form>
+  {{if .ProgramPlatforms}}
+  <div class="recon-platforms" role="group" aria-label="Filter programs by platform">
+    <a class="fchip{{if not .ProgramPlatform}} on{{end}}" href="{{.PlatformURL ""}}">All platforms</a>
+    {{range .ProgramPlatforms}}<a class="fchip{{if eq . $.Data.ProgramPlatform}} on{{end}}" href="{{$.Data.PlatformURL .}}" title="Show only {{platformLabel .}} programs">{{platformLabel .}}</a>{{end}}
+  </div>
+  {{end}}
   {{if .Programs}}
   <form class="recon-pick" method="post" action="/recon/start">
     <input type="hidden" name="next" value="{{.Next}}">
     <input type="hidden" name="pq" value="{{.ProgramQuery}}">
+    <input type="hidden" name="platform" value="{{.ProgramPlatform}}">
     <div class="table-wrap" data-recon-collapse>
     <table class="fixed recon-programs">
       <thead><tr><th class="rp-pick"><input type="checkbox" data-select-all aria-label="Select every program on this page"></th><th>Program</th><th class="num rp-scope">In scope</th><th class="num rp-finds">Subdomains</th></tr></thead>
@@ -169,7 +178,7 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
   </form>
   {{template "pager" .ProgramPager}}
   {{else if .ProgramPager.Beyond}}{{template "past-end" .ProgramPager}}
-  {{else}}<div class="empty-state small">No open programs with in-scope assets match. {{if .ProgramQuery}}<a class="link" href="/recon">Clear the filter</a>.{{end}}</div>{{end}}
+  {{else}}<div class="empty-state small">No open programs with in-scope assets match. {{if or .ProgramQuery .ProgramPlatform}}<a class="link" href="{{.ClearProgramURL}}">Clear the filter</a>.{{end}}</div>{{end}}
 </section>
 </div>
 <script src="{{static "recon.js"}}" defer></script>

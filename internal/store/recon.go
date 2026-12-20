@@ -1582,17 +1582,28 @@ func (s *Store) EachReconProbeAll(ctx context.Context, q string, fn func(string)
 	return rows.Err()
 }
 
-// ReconPrograms returns every open program, matching q by name or handle,
-// with how many targets are in scope, how many subdomains were found
-// already, and whether there is something to enumerate or probe. A program
-// with no in-scope hosts is still listed so the page accounts for every
-// open program; it just can't be picked.
-func (s *Store) ReconPrograms(ctx context.Context, q string, limit, offset int) ([]ReconProgram, int, error) {
+// reconProgramWhere is the shared filter for the Recon program picker:
+// open programs matching q by name or handle and platform when set.
+func reconProgramWhere(q, platformName string) (string, []any) {
 	where, args := ` WHERE p.removed_at IS NULL AND p.state = 'open'`, []any{}
 	if q != "" {
 		where += ` AND (p.name LIKE ? OR p.handle LIKE ?)`
 		args = append(args, "%"+q+"%", "%"+q+"%")
 	}
+	if platformName != "" {
+		where += ` AND p.platform = ?`
+		args = append(args, platformName)
+	}
+	return where, args
+}
+
+// ReconPrograms returns every open program, matching q by name or handle and
+// platformName when set, with how many targets are in scope, how many
+// subdomains were found already, and whether there is something to enumerate
+// or probe. A program with no in-scope hosts is still listed so the page
+// accounts for every open program; it just can't be picked.
+func (s *Store) ReconPrograms(ctx context.Context, q, platformName string, limit, offset int) ([]ReconProgram, int, error) {
+	where, args := reconProgramWhere(q, platformName)
 	var total int
 	if err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM programs p`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -1620,29 +1631,24 @@ func (s *Store) ReconPrograms(ctx context.Context, q string, limit, offset int) 
 	return out, total, rows.Err()
 }
 
-// ReconQueueableCount is how many open programs matching q have a target to
-// enumerate or probe: how many jobs "queue every program" makes.
-func (s *Store) ReconQueueableCount(ctx context.Context, q string) (int, error) {
-	where, args := ` WHERE p.removed_at IS NULL AND p.state = 'open' AND `+reconDomainExists, []any{}
-	if q != "" {
-		where += ` AND (p.name LIKE ? OR p.handle LIKE ?)`
-		args = append(args, "%"+q+"%", "%"+q+"%")
-	}
+// ReconQueueableCount is how many open programs matching q and platformName
+// (when set) have a target to enumerate or probe: how many jobs "queue every
+// program" makes.
+func (s *Store) ReconQueueableCount(ctx context.Context, q, platformName string) (int, error) {
+	where, args := reconProgramWhere(q, platformName)
+	where += ` AND ` + reconDomainExists
 	var n int
 	err := s.db.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM programs p`+where, args...).Scan(&n)
 	return n, err
 }
 
-// ReconScopes returns every open program's in-scope targets, matching q,
-// for queueing a whole-program run for each without loading each program's
-// page. Programs with no in-scope host or URL are left out.
-func (s *Store) ReconScopes(ctx context.Context, q string) ([]ReconScopeProgram, error) {
-	where, args := ` WHERE p.removed_at IS NULL AND p.state = 'open'
-		AND e.in_scope = 1 AND e.removed_at IS NULL`, []any{}
-	if q != "" {
-		where += ` AND (p.name LIKE ? OR p.handle LIKE ?)`
-		args = append(args, "%"+q+"%", "%"+q+"%")
-	}
+// ReconScopes returns every open program's in-scope targets, matching q and
+// platformName (when set), for queueing a whole-program run for each without
+// loading each program's page. Programs with no in-scope host or URL are
+// left out.
+func (s *Store) ReconScopes(ctx context.Context, q, platformName string) ([]ReconScopeProgram, error) {
+	where, args := reconProgramWhere(q, platformName)
+	where += ` AND e.in_scope = 1 AND e.removed_at IS NULL`
 	rows, err := s.db.R.QueryContext(ctx, `
 		SELECT p.id, p.platform, p.handle, e.asset_type, t.kind, t.value, t.host, t.apex
 		FROM programs p

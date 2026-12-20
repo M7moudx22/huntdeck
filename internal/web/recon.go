@@ -40,22 +40,68 @@ type reconJobRow struct {
 // reconData is the Recon page: workers, queued and past jobs, and the
 // programs a job can be started for.
 type reconData struct {
-	Workers      []reconWorkerView
-	Online       bool
-	OutputDir    string
-	Jobs         []reconJobRow
-	StatusCounts map[string]int
-	Pager        pager
-	Status       string
-	Programs     []store.ReconProgram
-	ProgramPager pager
-	ProgramQuery string
-	Queueable    int    // open programs with a domain to enumerate or a host to probe
-	TotalJobs    int    // jobs in every state, for Delete all jobs
-	Next         string // where a queued job returns to: this page as it is
-	Stopped      bool   // the queue is paused and the worker won't take a new job
-	PurgePending bool   // a request to delete the worker's saved output is waiting
-	Parallel     int    // how many jobs Run all programs hands out at once (0: no run-all)
+	Workers          []reconWorkerView
+	Online           bool
+	OutputDir        string
+	Jobs             []reconJobRow
+	StatusCounts     map[string]int
+	Pager            pager
+	Status           string
+	Programs         []store.ReconProgram
+	ProgramPager     pager
+	ProgramQuery     string
+	ProgramPlatform  string   // platform filter, "" for all
+	ProgramPlatforms []string // platform tags offered by the picker
+	Queueable        int      // open programs with a domain to enumerate or a host to probe
+	TotalJobs        int      // jobs in every state, for Delete all jobs
+	Next             string   // where a queued job returns to: this page as it is
+	Stopped          bool     // the queue is paused and the worker won't take a new job
+	PurgePending     bool     // a request to delete the worker's saved output is waiting
+	Parallel         int      // how many jobs Run all programs hands out at once (0: no run-all)
+	query            neturl.Values
+}
+
+// reconQueryURL is the Recon page with one query parameter changed, back on
+// the program picker's first page and without a stale banner.
+func (d reconData) reconQueryURL(key, value string, drop ...string) string {
+	q := neturl.Values{}
+	for k, vs := range d.query {
+		if k == key || k == "pp" || k == "msg" || k == "err" || slices.Contains(drop, k) {
+			continue
+		}
+		for _, v := range vs {
+			if v != "" {
+				q.Add(k, v)
+			}
+		}
+	}
+	if value != "" {
+		q.Set(key, value)
+	}
+	if len(q) == 0 {
+		return "/recon"
+	}
+	return "/recon?" + q.Encode()
+}
+
+// PlatformURL is the program picker narrowed to a platform ("" for all),
+// keeping the search and the jobs status.
+func (d reconData) PlatformURL(platform string) string {
+	return d.reconQueryURL("platform", platform)
+}
+
+// StatusURL filters the jobs list to one status, keeping the program search
+// and platform filter.
+func (d reconData) StatusURL(status string) string {
+	return d.reconQueryURL("status", status)
+}
+
+// ClearProgramQueryURL drops the program search while keeping the platform.
+func (d reconData) ClearProgramQueryURL() string { return d.reconQueryURL("pq", "") }
+
+// ClearProgramURL drops the program search and platform filter.
+func (d reconData) ClearProgramURL() string {
+	return d.reconQueryURL("pq", "", "platform")
 }
 
 // programReconView is a program's Subdomains tab: everything found for it,
@@ -142,14 +188,15 @@ func (s *server) recon(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, row)
 	}
 	pq := strings.TrimSpace(r.URL.Query().Get("pq"))
+	platformName := canonicalPlatform(r.URL.Query().Get("platform"))
 	const programsPerPage = 100
-	programs, programTotal, err := s.Store.ReconPrograms(ctx, pq, programsPerPage,
+	programs, programTotal, err := s.Store.ReconPrograms(ctx, pq, platformName, programsPerPage,
 		(pageParam(r, "pp")-1)*programsPerPage)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	queueable, err := s.Store.ReconQueueableCount(ctx, pq)
+	queueable, err := s.Store.ReconQueueableCount(ctx, pq, platformName)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -168,9 +215,10 @@ func (s *server) recon(w http.ResponseWriter, r *http.Request) {
 		Workers: workers, Online: online, OutputDir: dir, Jobs: rows, StatusCounts: counts,
 		Pager:  newPager(r, perPage, total),
 		Status: status, Programs: programs, ProgramPager: newPagerParam(r, "pp", programsPerPage, programTotal),
-		ProgramQuery: pq, Queueable: queueable, Next: r.URL.RequestURI(),
+		ProgramQuery: pq, ProgramPlatform: platformName, ProgramPlatforms: s.listPlatforms(ctx),
+		Queueable: queueable, Next: r.URL.RequestURI(),
 		TotalJobs: totalJobs(counts),
-		Stopped:   stopped, PurgePending: purge != "", Parallel: parallel,
+		Stopped:   stopped, PurgePending: purge != "", Parallel: parallel, query: r.URL.Query(),
 	}})
 }
 
@@ -532,7 +580,8 @@ func (s *server) reconStart(w http.ResponseWriter, r *http.Request) {
 		// One button for every open program with a domain to enumerate: a
 		// whole-program run each, since the worker and the results are
 		// per program.
-		created, active, _, err = s.queueAllRecon(r.Context(), strings.TrimSpace(r.FormValue("pq")))
+		created, active, _, err = s.queueAllRecon(r.Context(), strings.TrimSpace(r.FormValue("pq")),
+			canonicalPlatform(r.FormValue("platform")))
 	} else {
 		target := strings.TrimSpace(r.FormValue("target"))
 		assetType := strings.TrimSpace(r.FormValue("asset_type"))
@@ -707,7 +756,8 @@ func (s *server) reconControlState(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	queueable, err := s.Store.ReconQueueableCount(ctx, strings.TrimSpace(r.URL.Query().Get("pq")))
+	queueable, err := s.Store.ReconQueueableCount(ctx, strings.TrimSpace(r.URL.Query().Get("pq")),
+		canonicalPlatform(r.URL.Query().Get("platform")))
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -1070,11 +1120,11 @@ func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target
 }
 
 // queueAllRecon queues one whole-program run for every open program with a
-// domain to enumerate or a host to probe, matching q. ReconScopes already
-// carries the programs' targets, so this doesn't load each program's page;
-// the jobs go in one transaction.
-func (s *server) queueAllRecon(ctx context.Context, q string) (created, active, invalid int, err error) {
-	programs, err := s.Store.ReconScopes(ctx, q)
+// domain to enumerate or a host to probe, matching q and platformName when
+// set. ReconScopes already carries the programs' targets, so this doesn't
+// load each program's page; the jobs go in one transaction.
+func (s *server) queueAllRecon(ctx context.Context, q, platformName string) (created, active, invalid int, err error) {
+	programs, err := s.Store.ReconScopes(ctx, q, platformName)
 	if err != nil {
 		return 0, 0, 0, err
 	}

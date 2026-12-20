@@ -45,11 +45,13 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
 - **Several programs.** The Recon page (`/recon`) has a program picker with
   checkboxes, a **Select all** box in its header, and an optional target; the
   picker pages through every open program 100 at a time, with Previous / Next
-  links, and a filter searches them. **Queue all N programs** makes one
-  whole-program job for every open program with something in scope, in
-  one click (the worker takes them 25 at a time). Every open program is
-  listed, including the ones with nothing to run: they show a **no targets**
-  chip instead of a checkbox.
+  links, and a filter searches them. Platform tags (**All platforms**,
+  **HackerOne**, **Bugcrowd**, and so on) narrow the picker, **Queue all** and
+  **Run all programs** to one platform at a time, and combine with the search.
+  **Queue all N programs** makes one whole-program job for every open program
+  matching the filter with something in scope, in one click (the worker takes
+  them 25 at a time). Every open program is listed, including the ones with
+  nothing to run: they show a **no targets** chip instead of a checkbox.
 - **Only what's in scope.** Every target is checked against the program's
   in-scope assets before a job is made. An out-of-scope host, or a host that
   names nothing the program lists, is refused.

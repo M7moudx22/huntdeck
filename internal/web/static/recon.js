@@ -409,9 +409,12 @@
     const updated = panel.querySelector("[data-recon-control-updated]");
     const nf = new Intl.NumberFormat();
     let pq = "";
+    let platform = "";
     if (runForm) {
       const input = runForm.querySelector('input[name="pq"]');
       if (input) pq = input.value;
+      const pf = runForm.querySelector('input[name="platform"]');
+      if (pf) platform = pf.value;
     }
     let timer = 0;
     let ticker = 0;
@@ -462,7 +465,11 @@
     async function poll() {
       let q;
       try {
-        const res = await fetch("/recon/control.json" + (pq ? "?pq=" + encodeURIComponent(pq) : ""), {
+        const params = new URLSearchParams();
+        if (pq) params.set("pq", pq);
+        if (platform) params.set("platform", platform);
+        const qs = params.toString();
+        const res = await fetch("/recon/control.json" + (qs ? "?" + qs : ""), {
           headers: { Accept: "application/json" },
           credentials: "same-origin",
           cache: "no-store",

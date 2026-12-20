@@ -549,6 +549,66 @@ func TestReconQueueAll(t *testing.T) {
 	}
 }
 
+// Platform tags narrow the program picker and the queue-all actions to one
+// platform, and the control panel counts what the current filter would queue.
+func TestReconPlatformFilter(t *testing.T) {
+	t.Parallel()
+	e := newTestEnv(t, func(d *Deps) {
+		d.Platforms = append(d.Platforms, PlatformInfo{Name: "hackerone"}, PlatformInfo{Name: "bugcrowd"})
+	})
+	c := e.client()
+	_, body := e.do(c, http.MethodGet, "/recon", nil, nil)
+	for _, want := range []string{"All platforms", `href="/recon?platform=hackerone"`,
+		`href="/recon?platform=bugcrowd"`, ">HackerOne</a>", ">Bugcrowd</a>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Recon page lacks platform tag %q", want)
+		}
+	}
+
+	_, body = e.do(c, http.MethodGet, "/recon?platform=fake", nil, nil)
+	for _, want := range []string{`class="fchip on" href="/recon?platform=fake"`, `name="platform" value="fake"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("filtered Recon page lacks %q", want)
+		}
+	}
+	// The short name is the same platform, and filtering to a platform with
+	// no programs says so with a way back.
+	_, body = e.do(c, http.MethodGet, "/recon?platform=H1", nil, nil)
+	if !strings.Contains(body, `name="platform" value="hackerone"`) {
+		t.Error("?platform=H1 wasn't read as HackerOne")
+	}
+	if strings.Contains(body, "Acme Corp") || !strings.Contains(body, "Clear the filter") {
+		t.Error("platform filter didn't narrow the picker or offer to clear it")
+	}
+
+	var control reconControlJSON
+	_, body = doJSON(t, e, http.MethodGet, "/recon/control.json?platform=fake", nil)
+	if err := json.Unmarshal([]byte(body), &control); err != nil || control.Queueable != 2 {
+		t.Errorf("control for fake = %s; want 2 queueable", body)
+	}
+	control = reconControlJSON{}
+	_, body = doJSON(t, e, http.MethodGet, "/recon/control.json?platform=hackerone", nil)
+	if err := json.Unmarshal([]byte(body), &control); err != nil || control.Queueable != 0 {
+		t.Errorf("control for hackerone = %s; want 0 queueable", body)
+	}
+
+	res, _ := e.do(c, http.MethodPost, "/recon/start", url.Values{
+		"all": {"1"}, "platform": {"hackerone"}, "next": {"/recon?platform=hackerone"}}, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?platform=hackerone&err=recon-none" {
+		t.Errorf("queue all hackerone = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	res, _ = e.do(c, http.MethodPost, "/recon/start", url.Values{
+		"all": {"1"}, "platform": {"fake"}, "next": {"/recon?platform=fake"}}, nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/recon?platform=fake&msg=recon-queued" {
+		t.Errorf("queue all fake = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	_, body = doJSON(t, e, http.MethodGet, "/api/v1/recon/jobs?limit=10", nil)
+	var list apiReconJobListJSON
+	if err := json.Unmarshal([]byte(body), &list); err != nil || list.Total != 2 {
+		t.Errorf("jobs after platform-filtered queue all = %s; want 2", body)
+	}
+}
+
 // Reset removes every run and finding, and a read-only copy refuses it.
 func TestReconReset(t *testing.T) {
 	t.Parallel()

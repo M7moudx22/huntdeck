@@ -60,6 +60,7 @@
 .recon-search { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 16px 12px; }
 .recon-search .search { flex: 0 1 360px; max-width: 100%; }
 .recon-search .search.sm input[type="search"] { width: 100%; }
+.recon-platforms { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 16px 12px; }
 
 /* The results panel's two views (subdomains and the HTTP probe's probe table)
    share one panel, switched by the tabs in its header. */

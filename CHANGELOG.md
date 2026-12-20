@@ -7,6 +7,10 @@ version.
 
 ## Unreleased
 
+- The Recon page's program picker now has platform tags (All platforms,
+  HackerOne, Bugcrowd, and so on) to narrow the list to one platform; the
+  platform filter also applies to Queue all programs, Run all programs and
+  the queue control's count, and combines with the program search.
 - The recon worker now cleans its output directory daily: screenshots and
   stored responses older than 30 days are removed
   (`HUNTDECK_KEEP_CAPTURE_DAYS`, `0` keeps every capture), along with
