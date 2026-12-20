@@ -28,12 +28,13 @@ type reconWorkerView struct {
 // shown as online.
 const reconWorkerOnline = 2 * time.Minute
 
-// reconJobRow is a job in the Recon page's table, with how long it ran and
-// whether it can be queued again.
+// reconJobRow is a job in the Recon page's table, with its program's
+// Programs-list numbers, how long it ran and whether it can be queued again.
 type reconJobRow struct {
 	store.ReconJob
-	Elapsed string // the run's duration, while running or once finished
-	Again   bool   // a finished job can be queued for its program again
+	ProgramRow *programRow // the job's program: HuntScore, bounties, trends and requirements
+	Elapsed    string      // the run's duration, while running or once finished
+	Again      bool        // a finished job can be queued for its program again
 }
 
 // reconData is the Recon page: workers, queued and past jobs, and the
@@ -101,9 +102,44 @@ func (s *server) recon(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
+	now := time.Now()
+	ids := make([]int64, 0, len(jobs))
+	seen := make(map[int64]bool, len(jobs))
+	for _, j := range jobs {
+		if !seen[j.ProgramID] {
+			seen[j.ProgramID] = true
+			ids = append(ids, j.ProgramID)
+		}
+	}
+	jobPrograms, err := s.Store.ProgramListItems(ctx, ids)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	items := make([]store.ProgramListItem, 0, len(jobPrograms))
+	for _, id := range ids {
+		if it, ok := jobPrograms[id]; ok {
+			items = append(items, it)
+		}
+	}
+	jobProgramRows, err := s.programRows(ctx, items, now)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	programByID := make(map[int64]*programRow, len(jobProgramRows))
+	for i := range jobProgramRows {
+		p := jobProgramRows[i]
+		programByID[p.ID] = &p
+	}
 	rows := make([]reconJobRow, 0, len(jobs))
 	for _, j := range jobs {
-		rows = append(rows, newReconJobRow(j))
+		row := newReconJobRow(j)
+		row.ProgramRow = programByID[j.ProgramID]
+		if row.ProgramRow == nil {
+			row.ProgramRow = &programRow{ProgramListItem: store.ProgramListItem{ProgramRef: j.Program}}
+		}
+		rows = append(rows, row)
 	}
 	pq := strings.TrimSpace(r.URL.Query().Get("pq"))
 	const programsPerPage = 100

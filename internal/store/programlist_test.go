@@ -108,6 +108,43 @@ func listFixture(t *testing.T) (*Store, time.Time) {
 	return s, now
 }
 
+// ProgramListItems returns the Programs list's rows for a set of IDs, the
+// same rows the list shows, whatever the programs' state.
+func TestProgramListItems(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := listFixture(t)
+	all, _, err := s.Programs(ctx, ProgramFilter{State: "all", Ignored: "include", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]int64, len(all))
+	for i, p := range all {
+		ids[i] = p.ID
+	}
+	got, err := s.ProgramListItems(ctx, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(all) {
+		t.Fatalf("items = %d; want %d", len(got), len(all))
+	}
+	for _, p := range all {
+		g, ok := got[p.ID]
+		if !ok {
+			t.Errorf("missing program %s", p.Handle)
+			continue
+		}
+		if g.Handle != p.Handle || g.Platform != p.Platform || g.InScope != p.InScope ||
+			g.Requirements.Known != p.Requirements.Known || (g.Hunt == nil) != (p.Hunt == nil) {
+			t.Errorf("%s = %+v; want %+v", p.Handle, g, p)
+		}
+	}
+	if empty, err := s.ProgramListItems(ctx, nil); err != nil || len(empty) != 0 {
+		t.Errorf("no ids = %v, %v; want empty", empty, err)
+	}
+}
+
 func TestProgramListFilters(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

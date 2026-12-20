@@ -51,21 +51,11 @@
           {{if .Ignored}}<span class="chip ignored">ignored</span>{{end}}
           {{range .Tags}}<a class="chip tag" href="/programs?tag={{.}}">{{.}}</a>{{end}}
         </div></td>
-        <td class="c-hunt num" data-label="HuntScore">{{template "m-hunt" .}}</td>
-        <td class="c-bounty num nowrap">{{template "m-bounty" .}}{{with avgBounty .ProgramListItem}}<span class="avg-under" title="{{avgBountyTitle $p.ProgramListItem}}">avg {{.}}</span>{{end}}</td>
-        <td class="c-ptotal num nowrap" data-label="Total paid">{{template "m-ptotal" .}}</td>
-        <td class="c-avg num nowrap" data-label="Avg bounty">{{template "m-avg" .}}</td>
-        <td class="c-paid num nowrap{{.Trends.Paid.CellClass}}{{if .Paid90dIsEstimate}} est{{end}}" data-label="Paid · 90d"><span class="v">{{template "m-paid" .}}</span>{{template "trend" .Trends.Paid}}</td>
-        <td class="c-comp num nowrap{{.Trends.Received.CellClass}}{{if .Reports90dIsEstimate}} est{{end}}" data-label="Received · 90d"><span class="v">{{template "m-comp" .}}</span>{{template "trend" .Trends.Received}}</td>
-        <td class="c-resolved num nowrap{{.Trends.Resolved.CellClass}}" data-label="Valid · 90d"><span class="v">{{template "m-resolved" .}}</span>{{template "trend" .Trends.Resolved}}</td>
-        <td class="c-resp num nowrap" data-label="Response">{{template "m-resp" .}}</td>
-        <td class="c-scope num" data-label="Assets">{{template "m-scope" .}}</td>
-        <td class="c-hunters num" data-label="Hunters">{{template "m-hunters" .}}</td>
-        <td class="c-new num" data-label="New · 30d">{{template "m-new" .}}</td>
+        {{template "program-metric-cells" .}}
         <td class="c-launched num nowrap" data-label="Launched">{{with .StartedAt}}<span class="when{{if fresh .}} fresh{{end}}" title="{{datetime .}}">{{date .}}</span>{{else}}{{template "nodata" .}}{{end}}</td>
         <td class="c-changed num nowrap" data-label="Scope changed">{{with .ScopeChangedAt}}<span class="when{{if fresh .}} fresh{{end}}" title="{{datetime .}}">{{ago .}}</span>{{else}}<span class="zero" title="No dated scope change yet">none</span>{{end}}</td>
         <td class="c-discl num" data-label="Disclosed">{{if .Disclosed}}<a class="link" href="/programs/{{.Platform}}/{{.Handle}}?tab=stats#disclosed">{{num .Disclosed}}</a>{{else if .Discloses}}<span class="zero">0</span>{{else}}{{template "nodata" .}}{{end}}</td>
-        <td class="c-req">{{$reqs := requires .Platform .Requirements}}{{if or $reqs .Credentials}}{{$n := notes $reqs .Credentials}}<span class="chips">{{with $n.First}}<span class="chip {{if eq .Label "creds"}}creds{{else}}req{{end}}" title="{{.Title}}">{{.Label}}</span>{{end}}{{if $n.More}}<span class="chip req more" title="{{$n.MoreTitle}}">+{{$n.More}}</span>{{end}}</span>{{else if .Requirements.Known}}<span class="zero" title="None: anyone with an account can submit">—</span>{{else}}<span class="zero" title="Not known yet{{if eq .Platform "hackerone"}}; comes with the program stats{{end}}">?</span>{{end}}</td>
+        {{template "program-req-cell" .}}
         <td class="c-open">{{with $.Data.Accept $i}}{{template "accept-invite" .}}{{end}}{{template "open-ext" .}}</td>
       </tr>
     {{end}}

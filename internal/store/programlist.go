@@ -454,14 +454,48 @@ func (s *Store) Programs(ctx context.Context, f ProgramFilter) ([]ProgramListIte
 		q = selectProgramList + ` WHERE p.id IN (SELECT p.id FROM programs p` + where + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?)
 		ORDER BY ` + order //nolint:gosec // constant fragments; values are bound parameters
 	}
-	since90 := ts(now.Add(-90 * 24 * time.Hour))
-	args = append([]any{since90, ts(now.Add(-FreshWindow)), since90, since90, since90, since90, since90, since90}, args...)
+	args = append(programListArgs(now), args...)
 	rows, err := s.db.R.QueryContext(ctx, q, append(args, limit, max(0, f.Offset))...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer func() { _ = rows.Close() }()
 	return scanProgramList(rows, total)
+}
+
+// programListArgs are the fixed time arguments selectProgramList's own
+// placeholders take, before any WHERE clause's.
+func programListArgs(now time.Time) []any {
+	since90 := ts(now.Add(-90 * 24 * time.Hour))
+	return []any{since90, ts(now.Add(-FreshWindow)), since90, since90, since90, since90, since90, since90}
+}
+
+// ProgramListItems returns the Programs list's rows for the given program
+// IDs, whatever their state or whether they're ignored, keyed by ID. It's
+// for pages that show a program's numbers beside something else, such as
+// the Recon jobs list.
+func (s *Store) ProgramListItems(ctx context.Context, ids []int64) (map[int64]ProgramListItem, error) {
+	out := make(map[int64]ProgramListItem, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := programListArgs(s.Now())
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := s.db.R.QueryContext(ctx, selectProgramList+` WHERE p.id IN (`+placeholders(len(ids))+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	items, _, err := scanProgramList(rows, 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range items {
+		out[it.ID] = it
+	}
+	return out, nil
 }
 
 // testAccountsCond is true for programs whose latest profile lists scope

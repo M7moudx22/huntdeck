@@ -7,6 +7,10 @@ version.
 
 ## Unreleased
 
+- The Recon page's jobs list now shows each job's program with the Programs
+  list's metric columns: HuntScore, bounty, total paid, average bounty,
+  paid / received / valid over the last 90 days with their charts, response,
+  assets, hunters, new assets in the last 30 days and requirements.
 - Recon now also enumerates root domains: a non-wildcard in-scope domain, or
   a URL whose host is the registrable root domain itself, is handed to
   subfinder as well as probed as listed. Subdomain targets and URLs whose host

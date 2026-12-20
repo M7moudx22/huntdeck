@@ -1121,6 +1121,16 @@ func TestReconAgainAndStatusCounts(t *testing.T) {
 	if !strings.Contains(body, `queued <span class="muted" data-recon-total="queued">1</span>`) {
 		t.Errorf("the queued count is missing: %s", body)
 	}
+	// The jobs list carries the Programs list's metric columns.
+	for _, want := range []string{"plist-table cards recon-jobs", "Last 90 days",
+		`data-label="HuntScore"`, `data-label="Total paid"`, `data-label="Avg bounty"`,
+		`data-label="Paid · 90d"`, `data-label="Received · 90d"`, `data-label="Valid · 90d"`,
+		`data-label="Response"`, `data-label="Assets"`, `data-label="Hunters"`,
+		`data-label="New · 30d"`, `data-label="Requirements"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the jobs list lacks %q", want)
+		}
+	}
 
 	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
 	var claim apiReconClaimJSON

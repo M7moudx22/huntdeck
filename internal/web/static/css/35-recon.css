@@ -168,8 +168,17 @@ dialog.probe-response::backdrop { background: rgb(0 0 0 / 0.45); }
 .recon-workers th.c-acts { width: 76px; }
 .recon-workers td.acts form { display: inline; margin: 0; }
 
-/* A run's HTTP probe rows, and the Jobs table's probed count. */
+/* A run's HTTP probe rows, and the Jobs table's probed count. The Recon
+   page's Jobs table also carries the Programs list's metric columns, so
+   its own columns keep fixed widths beside them. */
 .recon-jobs .rj-probe { width: 84px; }
+.recon-jobs .c-prog { width: 240px; }
+.recon-jobs .c-target { width: 150px; }
+.recon-jobs .c-status { width: 104px; }
+.recon-jobs .c-results { width: 80px; }
+.recon-jobs .c-requested { width: 150px; }
+.recon-jobs .c-output { width: 200px; }
+.recon-jobs .c-acts { width: 92px; }
 
 @media (max-width: 900px) {
   .recon-probes .probe-tech, .recon-probes .probe-cname { display: none; }

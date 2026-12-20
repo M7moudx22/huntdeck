@@ -81,23 +81,49 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
   <p class="muted small recon-note">Pause all holds every queued and running job and stops the worker's current work; Resume all puts paused and canceled jobs back in the queue. Stop all cancels what is waiting, running or paused and stops the worker; Resume all starts it again with the canceled jobs. Run all programs makes one whole-program job per program with something in scope, resumes the queue and hands the worker 25 programs at a time until the list is done; clicking it again while the list is queued changes the pace without losing finished runs. Delete saved files is carried out by the worker (HuntDeck mounts its output read-only), so it happens when the worker next checks in. Queueing a program also resumes a stopped queue.</p>
 </section>
 
-<section class="panel"{{if .Jobs}} data-recon-live{{end}}>
+<section class="panel ptable"{{if .Jobs}} data-recon-live{{end}}>
   <div class="panel-head"><h2>Jobs</h2>
     <span class="recon-filters">{{range $k := (list "queued" "running" "paused" "done" "failed" "canceled")}}<a class="fchip{{if eq $.Data.Status $k}} on{{end}}" href="/recon{{if $.Data.Status}}{{if ne $.Data.Status $k}}?status={{$k}}{{end}}{{else}}?status={{$k}}{{end}}">{{$k}} <span class="muted" data-recon-total="{{$k}}">{{num (index $.Data.StatusCounts $k)}}</span></a>{{end}}{{if .Status}} <a class="link small" href="/recon">all</a>{{end}}</span>
   </div>
   {{if .Jobs}}
   <div class="table-wrap" data-recon-collapse>
-  <table class="fixed recon-jobs">
-    <thead><tr><th>Program</th><th>Target</th><th>Status</th><th class="num">Results</th><th class="num rj-probe">Probed</th><th>Requested</th><th>Output</th><th><span class="sr-only">Open</span></th></tr></thead>
+  <table class="fixed plist-table cards recon-jobs">
+    <thead><tr>
+      <th rowspan="2" class="c-prog">Program</th>
+      <th rowspan="2" class="c-hunt num" title="How worth hunting it is right now, 0–100: new scope, competition, payout and response">HuntScore</th>
+      <th rowspan="2" class="c-bounty num" title="The bounty range it pays: its bounty table, else the platform's listing, else the most it has paid">Bounty</th>
+      <th rowspan="2" class="c-ptotal num" title="Bounties paid since the program started: the platform's own total, or ≈ an estimate">Total paid</th>
+      <th rowspan="2" class="c-avg num" title="The platform's average bounty">Avg bounty</th>
+      <th class="c-grp" colspan="3" title="Each number is today's total for the last 90 days; the chart is that total day by day">Last 90 days</th>
+      <th rowspan="2" class="c-resp num" title="Time to first response (HackerOne, YesWeHack) or to validate (Bugcrowd)">Response</th>
+      <th rowspan="2" class="c-scope num" title="In-scope assets: wildcards, domains, apps, APIs and the rest; hover a number for the breakdown">Assets</th>
+      <th rowspan="2" class="c-hunters num" title="Researchers on the program, as each platform counts them">Hunters</th>
+      <th rowspan="2" class="c-new num" title="In-scope assets added in the last 30 days">New · 30d</th>
+      <th rowspan="2" class="c-req" title="Requirements: what you need before the program accepts your reports, and test credentials where the platform hands them out">Requirements</th>
+      <th rowspan="2" class="c-target">Target</th>
+      <th rowspan="2" class="c-status">Status</th>
+      <th rowspan="2" class="num c-results">Results</th>
+      <th rowspan="2" class="num rj-probe">Probed</th>
+      <th rowspan="2" class="c-requested">Requested</th>
+      <th rowspan="2" class="c-output">Output</th>
+      <th rowspan="2" class="c-acts"><span class="sr-only">Open</span></th>
+    </tr>
+    <tr class="sub">
+      <th class="c-paid num" title="Bounties paid in the last 90 days">Paid</th>
+      <th class="c-comp num" title="Reports received in the last 90 days, including duplicates">Reports received</th>
+      <th class="c-resolved num" title="Reports a program accepted as valid in the last 90 days">Valid reports</th>
+    </tr></thead>
     <tbody>{{range .Jobs}}<tr data-recon-job="{{.ID}}">
-      <td>{{template "pname" (plink .Program)}}</td>
-      <td class="mono">{{if eq .Kind "program"}}<span title="Domains for subfinder: {{if .Targets}}{{join .Targets ", "}}{{else}}none{{end}}{{if .Probes}} · probed directly: {{join .Probes ", "}}{{end}}{{if .CIDRs}} · IP ranges: {{join .CIDRs ", "}}{{end}}{{if .Patterns}} · {{len .Patterns}} wildcard-host {{plural (len .Patterns) "URL" "URLs"}}{{end}}">whole program</span>{{else}}{{.Target}}{{end}}</td>
-      <td><span class="chip recon-{{.Status}}" data-recon-status>{{.Status}}</span></td>
-      <td class="num" data-recon-count>{{num .ResultCount}}</td>
-      <td class="num rj-probe" data-recon-probe>{{if .ProbeCount}}{{num .ProbeCount}}{{else}}<span class="zero">—</span>{{end}}</td>
-      <td class="nowrap" title="{{datetime .RequestedAt}}">{{ago .RequestedAt}}{{if .Elapsed}} <span class="muted small rj-took">· {{.Elapsed}}</span>{{end}}</td>
-      <td class="mono recon-out" data-recon-output>{{if .OutputPath}}<span title="{{.OutputPath}}">{{base .OutputPath}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
-      <td class="acts nowrap"><a class="icon-btn" href="/recon/{{.ID}}" title="Open this run"><svg class="i"><use href="#i-chev"/></svg></a>{{if or (eq .Status "queued") (eq .Status "running")}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/pause"><button type="submit" class="icon-btn" title="Pause this run"><svg class="i"><use href="#i-pause"/></svg></button></form><form class="recon-inline" method="post" action="/recon/{{.ID}}/cancel"><button type="submit" class="icon-btn" title="Cancel"><svg class="i"><use href="#i-ban"/></svg></button></form>{{else if eq .Status "paused"}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/resume"><button type="submit" class="icon-btn" title="Resume this run"><svg class="i"><use href="#i-play"/></svg></button></form>{{end}}{{if .Again}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/again"><button type="submit" class="icon-btn" title="Queue this program again"><svg class="i"><use href="#i-refresh"/></svg></button></form>{{end}}</td>
+      <td class="c-prog" data-label="Program">{{template "pname" (plink .Program)}}</td>
+      {{template "program-metric-cells" .ProgramRow}}
+      {{template "program-req-cell" .ProgramRow}}
+      <td class="mono c-target" data-label="Target">{{if eq .Kind "program"}}<span title="Domains for subfinder: {{if .Targets}}{{join .Targets ", "}}{{else}}none{{end}}{{if .Probes}} · probed directly: {{join .Probes ", "}}{{end}}{{if .CIDRs}} · IP ranges: {{join .CIDRs ", "}}{{end}}{{if .Patterns}} · {{len .Patterns}} wildcard-host {{plural (len .Patterns) "URL" "URLs"}}{{end}}">whole program</span>{{else}}{{.Target}}{{end}}</td>
+      <td class="c-status" data-label="Status"><span class="chip recon-{{.Status}}" data-recon-status>{{.Status}}</span></td>
+      <td class="num c-results" data-label="Results" data-recon-count>{{num .ResultCount}}</td>
+      <td class="num rj-probe" data-label="Probed" data-recon-probe>{{if .ProbeCount}}{{num .ProbeCount}}{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="nowrap c-requested" data-label="Requested" title="{{datetime .RequestedAt}}">{{ago .RequestedAt}}{{if .Elapsed}} <span class="muted small rj-took">· {{.Elapsed}}</span>{{end}}</td>
+      <td class="mono recon-out c-output" data-label="Output" data-recon-output>{{if .OutputPath}}<span title="{{.OutputPath}}">{{base .OutputPath}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="acts nowrap c-acts"><a class="icon-btn" href="/recon/{{.ID}}" title="Open this run"><svg class="i"><use href="#i-chev"/></svg></a>{{if or (eq .Status "queued") (eq .Status "running")}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/pause"><button type="submit" class="icon-btn" title="Pause this run"><svg class="i"><use href="#i-pause"/></svg></button></form><form class="recon-inline" method="post" action="/recon/{{.ID}}/cancel"><button type="submit" class="icon-btn" title="Cancel"><svg class="i"><use href="#i-ban"/></svg></button></form>{{else if eq .Status "paused"}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/resume"><button type="submit" class="icon-btn" title="Resume this run"><svg class="i"><use href="#i-play"/></svg></button></form>{{end}}{{if .Again}}<form class="recon-inline" method="post" action="/recon/{{.ID}}/again"><button type="submit" class="icon-btn" title="Queue this program again"><svg class="i"><use href="#i-refresh"/></svg></button></form>{{end}}</td>
     </tr>{{end}}</tbody>
   </table>
   </div>
