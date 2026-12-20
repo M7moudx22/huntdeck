@@ -11,6 +11,15 @@ version.
   HackerOne, Bugcrowd, and so on) to narrow the list to one platform; the
   platform filter also applies to Queue all programs, Run all programs and
   the queue control's count, and combines with the program search.
+- The recon worker now saves HTTP responses on every probe (`-sr` is always
+  passed), and runs each parallel httpx chunk and screenshot pass in its own
+  scratch directory before merging captures and responses into the program's
+  output directory. This fixes missing stored responses and screenshots on
+  finished jobs caused by httpx's shared response/screenshot indexes being
+  raced or overwritten by parallel runs.
+- The worker now checks in before claiming new jobs, so a pending **Delete
+  saved files** request is carried out before the next scan starts instead of
+  after it finishes and deleting the new scan's captures.
 - The recon worker now cleans its output directory daily: screenshots and
   stored responses older than 30 days are removed
   (`HUNTDECK_KEEP_CAPTURE_DAYS`, `0` keeps every capture), along with

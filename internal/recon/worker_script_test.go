@@ -81,9 +81,13 @@ assert w.VERSION == "16", w.VERSION
 args = w.verbose_cli_args(["-silent", "-all", "-v", "-nc", "-no-color", "-t", "50"])
 assert args == ["-all", "-t", "50", "-v", "-nc"], args
 assert "-probe" in w.HTTPX_ARGS, w.HTTPX_ARGS
+assert "-sr" in w.HTTPX_ARGS, w.HTTPX_ARGS
 probe_args = w.probe_cli_args(["-silent", "-v", "-nc", "-t", "1"])
-assert probe_args == ["-t", "1", "-v", "-nc", "-probe"], probe_args
-assert w.probe_cli_args(["-probe", "-t", "1"]).count("-probe") == 1
+assert probe_args == ["-t", "1", "-v", "-nc", "-probe", "-sr"], probe_args
+once = w.probe_cli_args(["-probe", "-sr", "-t", "1"])
+assert once.count("-probe") == 1 and once.count("-sr") == 1, once
+long_sr = w.probe_cli_args(["-store-response", "-t", "1"])
+assert "-store-response" in long_sr and "-sr" not in long_sr, long_sr
 assert w.worth_screenshot("FAILED") is False
 assert w.worth_screenshot("") is False
 assert w.worth_screenshot("200") is True
@@ -171,6 +175,128 @@ with tempfile.TemporaryDirectory() as td:
     assert result.exists()
     assert w.clean_stale_batches(now=now) == 1
     assert not batch.exists() and fresh.exists()
+with tempfile.TemporaryDirectory() as td:
+    root = pathlib.Path(td)
+    work = root / "work"
+    job = root / "job"
+    (work / "output" / "screenshot" / "host.example").mkdir(parents=True)
+    (work / "output" / "response" / "host.example").mkdir(parents=True)
+    (work / "output" / "screenshot" / "host.example" / "shot.png").write_bytes(b"\x89PNG\r\n")
+    (work / "output" / "screenshot" / "host.example" / "zero.png").write_bytes(b"")
+    (work / "output" / "response" / "host.example" / "resp.txt").write_text("HTTP/1.1 200 OK\n")
+    (work / "output" / "response" / "host.example" / "zero.txt").write_bytes(b"")
+    assert w.merge_probe_files(work, job) is True
+    assert not (job / "output" / "screenshot" / "host.example" / "zero.png").exists()
+    assert not (job / "output" / "response" / "host.example" / "zero.txt").exists()
+    w.record_shots(job)
+    w.record_responses(job)
+    shots = w.read_httpx_index(job / "output" / "screenshot" / "index_screenshot.txt",
+                               "output/screenshot", job)
+    resps = w.read_httpx_index(job / "output" / "response" / "index.txt",
+                               "output/response", job)
+    assert shots.get("https://host.example") == "output/screenshot/host.example/shot.png", shots
+    assert resps.get("https://host.example") == "output/response/host.example/resp.txt", resps
+    batch = root / "batch"
+    (batch / "output" / "screenshot" / "batch.example").mkdir(parents=True)
+    (batch / "output" / "response" / "batch.example").mkdir(parents=True)
+    (batch / "output" / "screenshot" / "batch.example" / "b.png").write_bytes(b"\x89PNG\r\n")
+    (batch / "output" / "response" / "batch.example" / "b.txt").write_text("HTTP/1.1 204 No Content\n")
+    other = root / "other"
+    other.mkdir()
+    w.copy_screenshots(other, batch, ["https://batch.example"])
+    w.copy_responses(other, batch, ["https://batch.example"])
+    assert (other / "output" / "screenshot" / "batch.example" / "b.png").is_file()
+    assert (other / "output" / "response" / "batch.example" / "b.txt").is_file()
+    oshots = w.read_httpx_index(other / "output" / "screenshot" / "index_screenshot.txt",
+                                "output/screenshot", other)
+    oresps = w.read_httpx_index(other / "output" / "response" / "index.txt",
+                                "output/response", other)
+    assert oshots.get("https://batch.example") == "output/screenshot/batch.example/b.png", oshots
+    assert oresps.get("https://batch.example") == "output/response/batch.example/b.txt", oresps
+    for sub in ("screenshot", "response"):
+        for option in (other / "output" / sub).rglob("*"):
+            if option.is_file() and option.name != "index.txt" and option.name != "index_screenshot.txt":
+                option.unlink()
+    w.record_shots(other)
+    w.record_responses(other)
+    assert (other / "output" / "screenshot" / "index_screenshot.txt").read_text() == ""
+    assert (other / "output" / "response" / "index.txt").read_text() == ""
+with tempfile.TemporaryDirectory() as td:
+    root = pathlib.Path(td)
+    class FakeProc:
+        returncode = 0
+        def poll(self): return 0
+        def wait(self, timeout=None): return 0
+    class FakeReader:
+        def join(self, timeout=None): pass
+    def host_of(value):
+        return value.split("://", 1)[-1].split("/", 1)[0]
+    def fake_capture(cwd, names):
+        for name in names:
+            host = host_of(name)
+            (cwd / "output" / "screenshot" / host).mkdir(parents=True, exist_ok=True)
+            (cwd / "output" / "screenshot" / host / "shot.png").write_bytes(b"\x89PNG\r\n")
+            (cwd / "output" / "response" / host).mkdir(parents=True, exist_ok=True)
+            (cwd / "output" / "response" / host / "resp.txt").write_text("HTTP/1.1 200 OK\n")
+    program = root / "program"
+    program.mkdir()
+    subs = program / "run_subs.txt"
+    subs.write_text("host.example\n")
+    probe_dirs = []
+    old_start = w.start_logged_process
+    def fake_probe(cmd, job, source, cwd=None):
+        cwd = pathlib.Path(cwd)
+        probe_dirs.append(cwd)
+        assert cwd != program and cwd.parent == program, cwd
+        assert "-probe" in cmd and "-sr" in cmd, cmd
+        out = pathlib.Path(cmd[cmd.index("-o") + 1])
+        out.write_text("https://host.example [200] [Title]\n")
+        if "-oa" in cmd:
+            pathlib.Path(str(out) + ".json").write_text(
+                json.dumps({"url": "https://host.example", "status_code": 200}) + "\n")
+        fake_capture(cwd, ["https://host.example"])
+        return FakeProc(), FakeReader(), []
+    w.start_logged_process = fake_probe
+    try:
+        out = program / "run_subs_httpx.txt"
+        err, timed_out = w.run_httpx_chunk(
+            {"id": 1}, subs, out, program / ".inputs.txt", ["host.example"], lambda: False)
+        assert err == "" and timed_out is False, (err, timed_out)
+        assert (program / "output" / "response" / "host.example" / "resp.txt").is_file()
+        assert (program / "output" / "screenshot" / "host.example" / "shot.png").is_file()
+        assert not probe_dirs[-1].exists(), probe_dirs[-1]
+        w.record_responses(program)
+        resps = w.read_httpx_index(program / "output" / "response" / "index.txt",
+                                   "output/response", program)
+        assert resps.get("https://host.example") == "output/response/host.example/resp.txt", resps
+    finally:
+        w.start_logged_process = old_start
+    shots_program = root / "shots"
+    shots_program.mkdir()
+    shot_dirs = []
+    def fake_shots(cmd, job, source, cwd=None):
+        cwd = pathlib.Path(cwd)
+        shot_dirs.append(cwd)
+        assert cwd != shots_program and cwd.parent == shots_program, cwd
+        names = pathlib.Path(cmd[cmd.index("-l") + 1]).read_text().split()
+        fake_capture(cwd, names)
+        return FakeProc(), FakeReader(), []
+    w.start_logged_process = fake_shots
+    try:
+        why = w.run_screenshots({"id": 2}, shots_program,
+                                ["https://a.example", "https://b.example"], lambda: False)
+        assert why == "", why
+    finally:
+        w.start_logged_process = old_start
+    assert len(shot_dirs) >= 2 and len(set(shot_dirs)) == len(shot_dirs), shot_dirs
+    assert all(not d.exists() for d in shot_dirs), shot_dirs
+    shots = w.read_httpx_index(shots_program / "output" / "screenshot" / "index_screenshot.txt",
+                               "output/screenshot", shots_program)
+    resps = w.read_httpx_index(shots_program / "output" / "response" / "index.txt",
+                               "output/response", shots_program)
+    assert shots.get("https://a.example") == "output/screenshot/a.example/shot.png", shots
+    assert resps.get("https://a.example") == "output/response/a.example/resp.txt", resps
+    assert "https://b.example" in shots and "https://b.example" in resps, (shots, resps)
 assert w.job_log_ids({"id": 7, "_log_job_ids": [7, 8]}) == [7, 8]
 assert w.job_log_ids({"id": 7}) == [7]
 assert w.clean_log_text(" \x00\r\n") == ""

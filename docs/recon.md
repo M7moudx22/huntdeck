@@ -78,7 +78,9 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   request, leaving other paused jobs paused. The stop, pause, resume and delete
   requests travel through the worker's next heartbeat, so a worker that is
   offline acts on them as soon as it comes back, and no extra port or service
-  is needed. The heartbeat also lists the worker's paused jobs
+  is needed. The worker checks in before claiming new work, so a pending
+  **Delete saved files** deletes the old output before the next run starts
+  rather than after it finishes. The heartbeat also lists the worker's paused jobs
   (`paused_jobs`), so it ends work on an individually paused run and a new
   `POST /api/v1/recon/jobs/release` returns the batch's other running jobs to
   the queue. The panel updates itself while the page is open: its counts
@@ -212,7 +214,7 @@ worker probes the run's subdomains plus every host and URL the job lists
 directly with [httpx][httpx], and saves its output beside the run's file:
 
 ```sh
-httpx -td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location -probe \
+httpx -td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location -probe -sr \
   -l <run>_subs.txt -o <run>_subs_httpx.txt -oa
 ```
 
@@ -220,27 +222,31 @@ httpx -td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location -pr
 `HUNTDECK_HTTPX_ARGS`, so every host and scheme httpx tries gets a row: a
 live answer with its status, or `[FAILED]`. Without it dead subdomains left
 no line, making the probed count look much lower than the number of hosts
-the worker actually probed.
+the worker actually probed. `-sr` (`-store-response`) is always added too,
+so each answered host's response is saved under `output/response/` and the
+probe table can open it; a response saved by the screenshot pass is indexed
+the same way.
 
 The combined host list (found subdomains, direct probe targets, the addresses
 of every IP range and the URLs of wildcard-host patterns) is split into
 chunks of `HUNTDECK_HTTPX_CHUNK` (50 hosts by default; `0` puts the whole list
-in one run). Each chunk gets its own `-l` list, run and timeout, and up to
-`HUNTDECK_HTTPX_CHUNK_JOBS` chunks (4 by default) run at once; their text and
-JSON outputs are merged into the run's files, so one large host list can't use
-up a single timeout while holding useful partial output. A chunk that times
-out or fails keeps its partial output, the remaining chunks still run, and the
-hosts it left without an answer are probed again in later rounds up to
-`HUNTDECK_HTTPX_ATTEMPTS` (2 by default). In a batch, every host the whole
-batch found or lists goes into the same chunked list, and the answers are
-split back to each program; an error is reported only if hosts still have no
-answer after the retries. An IPv6 range larger than 4,096
-addresses isn't expanded (its first addresses are mostly reserved space, so
-probing them would be noise), and the job's log says which ranges were left
-out. The
-defaults are `HUNTDECK_HTTPX_ARGS`; replace them with your own flags if you
-want different fields. `-oa` also writes JSON, CSV
-and Markdown copies beside the text file; the dashboard reads the JSON for the
+in one run). Each chunk gets its own `-l` list, run, timeout and scratch
+working directory, and up to `HUNTDECK_HTTPX_CHUNK_JOBS` chunks (4 by
+default) run at once; their text and JSON outputs are merged into the run's
+files and their saved captures and responses into the program's output
+directory, so parallel runs never race on httpx's index files. One large
+host list can't use up a single timeout while holding useful partial output.
+A chunk that times out or fails keeps its partial output, the remaining
+chunks still run, and the hosts it left without an answer are probed again in
+later rounds up to `HUNTDECK_HTTPX_ATTEMPTS` (2 by default). In a batch,
+every host the whole batch found or lists goes into the same chunked list,
+and the answers are split back to each program; an error is reported only if
+hosts still have no answer after the retries. An IPv6 range larger than
+4,096 addresses isn't expanded (its first addresses are mostly reserved
+space, so probing them would be noise), and the job's log says which ranges
+were left out. The defaults are `HUNTDECK_HTTPX_ARGS`; replace them with
+your own flags if you want different fields. `-oa` also writes JSON, CSV and
+Markdown copies beside the text file; the dashboard reads the JSON for the
 fields it shows, then removes those three copies, leaving the text file.
 
 Screenshots are a second pass (`HUNTDECK_HTTPX_SHOT_ARGS`, default `-ss -fr
@@ -255,6 +261,9 @@ four captured 20 of 20 in 126 seconds where one took about 500. Each host is
 captured once, over https when the probe found it (the page falls back to it
 for the host's other scheme and port), and any host still missing a capture
 when a round ends is tried again, up to `HUNTDECK_HTTPX_SHOT_ATTEMPTS` rounds.
+Each screenshot run also gets its own scratch working directory and merges
+its non-empty captures and stored responses into the program's output
+directory afterwards, so parallel runs don't overwrite each other's indexes.
 
 A capture costs about five seconds a host even in parallel, so a run with
 thousands of hosts takes hours; that is the price of every host having one.
@@ -273,10 +282,9 @@ host folders; subdomain and httpx result files are kept. Each job's captures are
 that job is uploaded and copied into its own `output/screenshot/` directory, so
 a program's page is complete (subdomains, probe rows, screenshots, responses)
 when the job appears instead of waiting for the whole batch's pass. Stored
-responses are copied the same way, by scanning the batch's directories: httpx's
-own response index is overwritten when several runs share a directory, and
-going by it left most hosts without a response. The worker rewrites that index
-from what it copied, so the page finds each host's response.
+responses are copied the same way, by scanning the saved per-host files: the
+worker rewrites httpx's response index from what it saved, since parallel
+runs could overwrite httpx's own index when they shared a directory.
 
 - **Output:** `<HUNTDECK_SUBDOMAIN_DIR>/<platform>/<program>/<job-id>_<what>_subs_httpx.txt`,
   with a whole-program run also writing `latest_subs_httpx.txt`.
@@ -317,8 +325,9 @@ from what it copied, so the page finds each host's response.
   non-empty screenshot in the host's own directory is shown, so one failed
   capture doesn't hide an earlier good one. A second, serial screenshot pass
   fills in the hosts the first pass missed (see above). `-ss` saves them under
-  `<HUNTDECK_SUBDOMAIN_DIR>/<platform>/<program>/output/screenshot/`, because
-  the worker runs httpx from the program's directory. The first probe downloads
+  `<HUNTDECK_SUBDOMAIN_DIR>/<platform>/<program>/output/screenshot/`: each
+  run works in a scratch directory inside the program's directory and its
+  captures are merged there before the run finishes. The first probe downloads
   httpx's headless Chromium if it isn't there yet; that can take a minute.
 - **Responses on click:** clicking a host opens the response httpx stored
   for it (`output/response/…`), as text in a dialog, up to 1 MiB of it, with

@@ -33,7 +33,8 @@ Settings (environment variables):
     HUNTDECK_SUBFINDER_ATTEMPTS  tries per subfinder chunk after a failure or
                               timeout (default 2)
     HUNTDECK_HTTPX_ARGS       extra arguments (default: -td -fr -title -nf -cl
-                              -server -cname -ip -sc -t 200 -rl 200 -location)
+                              -server -cname -ip -sc -t 200 -rl 200 -location
+                              -probe -sr)
     HUNTDECK_HTTPX_TIMEOUT    seconds before a probe chunk is killed (default 3600)
     HUNTDECK_HTTPX_CHUNK      hosts per httpx run; a longer list is split into
                               chunks that each get the timeout (default 50;
@@ -124,7 +125,7 @@ SUBFINDER_ATTEMPTS = max(1, int(os.environ.get("HUNTDECK_SUBFINDER_ATTEMPTS", "2
 # but could not answer, so the dashboard counts every host it probed instead
 # of only the live ones.
 HTTPX_ARGS = shlex.split(os.environ.get(
-    "HUNTDECK_HTTPX_ARGS", "-td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location -probe"))
+    "HUNTDECK_HTTPX_ARGS", "-td -fr -title -nf -cl -server -cname -ip -sc -t 200 -rl 200 -location -probe -sr"))
 HTTPX_TIMEOUT = float(os.environ.get("HUNTDECK_HTTPX_TIMEOUT", "3600"))
 # A large host list is split into chunks so one run doesn't reach its timeout
 # with nothing to show; each chunk gets its own run and its own timeout, and
@@ -203,6 +204,7 @@ _last_purge = ""   # the purge request already carried out
 _paused_jobs = set()  # jobs paused individually, from the last heartbeat
 _state_lock = threading.RLock()  # chunk threads share one heartbeat/state
 _cleanup_lock = threading.Lock()  # one automatic output cleanup at a time
+_merge_lock = threading.Lock()  # chunks finish together and copy into one program
 
 
 def stopping():
@@ -399,16 +401,21 @@ def verbose_cli_args(args):
 
 
 def probe_cli_args(args):
-    """Verbose httpx arguments that also report the probes that failed.
+    """Verbose httpx arguments that report failed probes and store responses.
 
     -probe writes a [FAILED] line for every host and scheme httpx tried but
     could not answer. Without it a dead subdomain leaves no row at all, so a
     run's probed count looks far lower than the number of hosts it actually
-    probed.
+    probed. -sr stores each answered response under output/response so the
+    probe table can open it. Both are added even when HUNTDECK_HTTPX_ARGS
+    replaces the defaults, and only once if the user's flags already have them.
     """
     out = verbose_cli_args(args)
     if not any(a == "-probe" or a.startswith("-probe=") for a in out):
         out.append("-probe")
+    if not any(a in ("-sr", "-store-response") or a.startswith("-sr=")
+               or a.startswith("-store-response=") for a in out):
+        out.append("-sr")
     return out
 
 
@@ -1227,6 +1234,56 @@ def read_probe_results(out_path, program_dir=None, json_path=None):
     return out
 
 
+def merge_probe_files(work_dir, program_dir):
+    """Copy the non-empty captures and stored responses from one isolated
+    httpx working directory into the program's output directory.
+
+    Parallel httpx runs get their own cwd because httpx's output/response and
+    output/screenshot indexes are plain files in the working directory: runs
+    sharing one race to create and rewrite them, and a run can exit with
+    `[FTL] Could not open/create index file ... output/response/index.txt`
+    after another run cleared or never made the directory. Copying only the
+    per-host files and rewriting the indexes afterwards avoids that entirely.
+    Zero-byte captures (a page Chrome could not load) are skipped."""
+    src = Path(work_dir) / "output"
+    dst = Path(program_dir) / "output"
+    copied = False
+    with _merge_lock:
+        for sub, ext in (("screenshot", ".png"), ("response", ".txt")):
+            root = src / sub
+            try:
+                hosts = list(os.scandir(root))
+            except OSError:
+                continue
+            for host in hosts:
+                try:
+                    if not host.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                name = host.name
+                if not name or name in (".", "..") or "/" in name or "\\" in name:
+                    continue
+                target = dst / sub / name
+                try:
+                    entries = list(os.scandir(host.path))
+                except OSError:
+                    continue
+                for entry in entries:
+                    try:
+                        if not entry.is_file(follow_symlinks=False) or not entry.name.lower().endswith(ext):
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                        if st.st_size == 0:
+                            continue
+                        target.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(entry.path, target / entry.name)
+                        copied = True
+                    except OSError as e:
+                        log(f"couldn't copy the {sub} for {name}: {e}")
+    return copied
+
+
 def copy_responses(program_dir, batch_dir, urls):
     """Copy the stored responses a batch probe made into the job's own
     output directory, so its page still opens them once the batch is removed.
@@ -1262,7 +1319,8 @@ def record_responses(program_dir):
     httpx writes that index itself, but its parallel runs overwrite it, so
     most hosts end up unrecorded. The page also looks in the host's own
     directory, so an index pointing at the newest non-empty stored response
-    is enough to map each host's schemes to it."""
+    is enough to map each host's schemes to it. An existing output directory
+    with no responses left gets an empty index so stale links disappear."""
     root = Path(program_dir) / "output" / "response"
     try:
         hosts = os.listdir(root)
@@ -1284,8 +1342,6 @@ def record_responses(program_dir):
         rel = f"{host}/{files[0][1]}"
         lines.append(f"{rel} http://{host}\n")
         lines.append(f"{rel} https://{host}\n")
-    if not lines:
-        return
     tmp = root / "index.txt.tmp"
     try:
         tmp.write_text("".join(lines), encoding="utf-8")
@@ -1305,7 +1361,9 @@ def record_shots(program_dir):
     pass is parallel and overwrite each other's entries (the file even comes
     out torn), so the worker writes it instead: one line per host and scheme,
     pointing at the host's newest non-empty capture. read_httpx_index then
-    knows every host's file instead of falling back to a directory scan."""
+    knows every host's file instead of falling back to a directory scan. An
+    existing output directory with no captures left gets an empty index so
+    stale previews disappear."""
     root = Path(program_dir) / "output" / "screenshot"
     try:
         hosts = os.listdir(root)
@@ -1327,8 +1385,6 @@ def record_shots(program_dir):
         rel = f"{host}/{pngs[0][1]}"
         lines.append(f"{rel} http://{host}\n")
         lines.append(f"{rel} https://{host}\n")
-    if not lines:
-        return
     tmp = root / "index_screenshot.txt.tmp"
     try:
         tmp.write_text("".join(lines), encoding="utf-8")
@@ -1489,64 +1545,76 @@ def probe_input_covered(value, hosts, pairs):
 
 def run_httpx_chunk(job, subs_path, part_out, list_path, hosts, stop):
     """Run one httpx chunk; return (error, timed_out). Part files stay in
-    place for the caller to merge and remove."""
+    place for the caller to merge and remove, while the chunk's saved
+    responses are copied into the program's output directory from its own
+    isolated working directory."""
     if stop():
         return "stopped", False
     try:
         write_lines(list_path, hosts)
     except OSError as e:
         return f"could not write the probe list: {e}", False
+    program_dir = Path(subs_path).parent
+    try:
+        work_dir = Path(tempfile.mkdtemp(prefix=f".{part_out.name}.work-", dir=program_dir))
+    except OSError as e:
+        return f"could not create the probe work directory: {e}", False
     cmd = [HTTPX, *probe_cli_args(HTTPX_ARGS), "-l", str(list_path), "-o", str(part_out), "-oa"]
     try:
-        proc, reader, recent = start_logged_process(cmd, job, "httpx", cwd=subs_path.parent)
-    except OSError as e:
-        return f"httpx could not start: {e}", False
-    deadline = time.monotonic() + HTTPX_TIMEOUT
-    err, timed_out = "", False
-    try:
-        while proc.poll() is None:
-            if stop():
-                proc.terminate()
-                try:
-                    proc.wait(timeout=15)
-                except subprocess.TimeoutExpired:
+        try:
+            proc, reader, recent = start_logged_process(cmd, job, "httpx", cwd=work_dir)
+        except OSError as e:
+            return f"httpx could not start: {e}", False
+        deadline = time.monotonic() + HTTPX_TIMEOUT
+        err, timed_out = "", False
+        try:
+            while proc.poll() is None:
+                if stop():
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                    err = "stopped"
+                    break
+                if time.monotonic() > deadline:
                     proc.kill()
                     proc.wait()
-                err = "stopped"
-                break
-            if time.monotonic() > deadline:
+                    err = f"httpx timed out after {int(HTTPX_TIMEOUT)}s"
+                    timed_out = True
+                    break
+                time.sleep(0.25)
+            if not err:
+                proc.wait()
+                reader.join(timeout=2)
+                if proc.returncode != 0:
+                    err = ("\n".join(recent).strip()[-1000:]
+                           or f"httpx exited with status {proc.returncode}")
+        finally:
+            if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-                err = f"httpx timed out after {int(HTTPX_TIMEOUT)}s"
-                timed_out = True
-                break
-            time.sleep(0.25)
-        if not err:
-            proc.wait()
-            reader.join(timeout=2)
-            if proc.returncode != 0:
-                err = ("\n".join(recent).strip()[-1000:]
-                       or f"httpx exited with status {proc.returncode}")
+            reader.join(timeout=1)
+        return err, timed_out
     finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        reader.join(timeout=1)
-    return err, timed_out
+        merge_probe_files(work_dir, program_dir)
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def run_httpx(job, subs_path, hosts, stop):
     """Probe the run's hosts with httpx; returns (path, error).
 
-    httpx is run from the program's directory so its screenshots land there
-    under output/screenshot/, not in whatever directory the worker started
-    in. The list is the run's found subdomains plus the scope entries the
-    server asked to probe directly (URLs, domains, IPs), so it gets its own
-    file rather than the subfinder output. -oa also writes a JSON copy
-    beside the text file, which carries the fields the dashboard shows
-    (title, technologies, IP, CNAME) and the screenshot/response indexes map
-    each host to its saved files; the CSV, Markdown and JSON copies are
-    removed once the run is uploaded.
+    Each httpx chunk runs in its own scratch working directory and its
+    non-empty saved captures and stored responses are merged into the
+    program's output directory before the chunk returns, so parallel chunks
+    never race on httpx's index files. The list is the run's found
+    subdomains plus the scope entries the server asked to probe directly
+    (URLs, domains, IPs), so it gets its own file rather than the subfinder
+    output. -oa also writes a JSON copy beside the text file, which carries
+    the fields the dashboard shows (title, technologies, IP, CNAME) and the
+    response index maps each host to its saved file; the CSV, Markdown and
+    JSON copies are removed once the run is uploaded.
 
     The host list is split into chunks of HUNTDECK_HTTPX_CHUNK (default 50),
     each with its own run and its own timeout, and up to
@@ -1664,6 +1732,7 @@ def run_httpx(job, subs_path, hosts, stop):
                 p.unlink()
             except OSError:
                 pass
+    record_responses(Path(subs_path).parent)
     return (str(out_path) if out_path.exists() else ""), err
 
 
@@ -1739,6 +1808,7 @@ def run_screenshots(job, directory, urls, stop):
             log(f"job #{job['id']}: {len(todo)} host(s) without a capture, trying again", job=job)
     if captured:
         record_shots(program_dir)
+    record_responses(program_dir)
     if todo and not why:
         log(f"job #{job['id']}: {len(todo)} host(s) had no capture "
             f"(the page did not load in a headless browser)", job=job)
@@ -1762,25 +1832,27 @@ def screenshot_round(job, program_dir, urls, stop):
             clean_shot_files(procs, done + [(list_path, out_path)])
             return f"could not write the screenshot list: {e}"
         cmd = [HTTPX, *HTTPX_SHOT_ARGS, "-silent", "-l", str(list_path), "-o", str(out_path)]
+        work_dir = Path(tempfile.mkdtemp(prefix=f".{job['id']}_shots_{i}_", dir=program_dir))
         try:
-            proc, reader, recent = start_logged_process(cmd, job, "httpx", cwd=program_dir)
+            proc, reader, recent = start_logged_process(cmd, job, "httpx", cwd=work_dir)
         except OSError as e:
+            shutil.rmtree(work_dir, ignore_errors=True)
             stop_runs(procs)
             clean_shot_files(procs, [(list_path, out_path)])
             return f"httpx could not start the screenshot pass: {e}"
-        procs.append((proc, reader, recent, list_path, out_path))
+        procs.append((proc, reader, recent, list_path, out_path, work_dir))
     log(f"job #{job['id']}: screenshotting {len(urls)} host(s) in {runs} parallel run(s)", job=job)
     deadline = time.monotonic() + HTTPX_SHOT_TIMEOUT if HTTPX_SHOT_TIMEOUT > 0 else None
     why = ""
     while True:
-        if all(proc.poll() is not None for proc, _, _, _, _ in procs):
+        if all(proc.poll() is not None for proc, *_ in procs):
             break
         if stop():
             stop_runs(procs)
             why = "stopped"
             break
         if deadline is not None and time.monotonic() > deadline:
-            for proc, _, _, _, _ in procs:
+            for proc, *_ in procs:
                 if proc.poll() is None:
                     proc.kill()
             why = f"screenshots timed out after {int(HTTPX_SHOT_TIMEOUT)}s"
@@ -1795,10 +1867,10 @@ def screenshot_round(job, program_dir, urls, stop):
 
 def stop_runs(procs):
     """End every screenshot process that is still running."""
-    for proc, _, _, _, _ in procs:
+    for proc, *_ in procs:
         if proc.poll() is None:
             proc.terminate()
-    for proc, _, _, _, _ in procs:
+    for proc, *_ in procs:
         try:
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
@@ -1808,15 +1880,19 @@ def stop_runs(procs):
 
 def clean_shot_files(procs, extra):
     """Wait for the screenshot runs, return the first error, and remove their
-    list and output files."""
+    list and output files. Each run's isolated captures and stored responses
+    are merged into the program's output directory first, so a failed run's
+    partial captures still reach the page."""
     errors = ""
-    for proc, reader, recent, list_path, out_path in procs:
+    for proc, reader, recent, list_path, out_path, work_dir in procs:
         try:
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
         reader.join(timeout=2)
+        merge_probe_files(work_dir, list_path.parent)
+        shutil.rmtree(work_dir, ignore_errors=True)
         if not errors and proc.returncode not in (0, None):
             err = "\n".join(recent).strip()
             errors = err[-1000:] or (
@@ -2225,6 +2301,10 @@ def main():
     while not _stop:
         if time.monotonic() >= next_cleanup and start_cleanup():
             next_cleanup = time.monotonic() + CLEANUP_EVERY
+        # Check in before claiming work, so a pending purge, pause or stop is
+        # carried out before a new job starts instead of after it finishes
+        # (which would delete that new job's captures).
+        heartbeat(force=True)
         if _purge and _purge != _last_purge:
             token = _purge
             purge_output()
@@ -2235,13 +2315,10 @@ def main():
             # The queue was stopped from the Recon page. Keep checking in so
             # the page shows the worker online, and carry on when Resume
             # removes the stop request.
-            heartbeat()
-            if _pause:
-                time.sleep(INTERVAL)
-                continue
+            time.sleep(INTERVAL)
+            continue
         jobs, claim_ok = claim_jobs()
         if not jobs:
-            heartbeat()
             time.sleep(INTERVAL if claim_ok else min(INTERVAL * 3, 30))
             continue
         if _pause:
