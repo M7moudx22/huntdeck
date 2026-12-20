@@ -26,6 +26,7 @@
 <dialog class="probe-response" id="probe-response">
   <div class="probe-response-head">
     <b id="probe-response-title">Stored response</b>
+    <span class="probe-response-count" id="probe-response-count" aria-live="polite"></span>
     <span class="grow"></span>
     <button type="button" class="button secondary small" id="probe-response-copy" title="Copy this response"><svg class="i"><use href="#i-copy"/></svg><span class="label">Copy</span></button>
     <a class="button secondary small" id="probe-response-download" href="#" download title="Save this response as a file"><svg class="i"><use href="#i-download"/></svg><span class="label">Download</span></a>
@@ -33,5 +34,6 @@
     <form method="dialog"><button class="button secondary small">Close</button></form>
   </div>
   <pre class="mono" id="probe-response-body"></pre>
+  <p class="probe-response-note" id="probe-response-note">Use ← and → for the HTTP responses on this page · Esc to close</p>
 </dialog>
 {{end}}

@@ -334,7 +334,9 @@ runs could overwrite httpx's own index when they shared a directory.
   httpx's headless Chromium if it isn't there yet; that can take a minute.
 - **Responses on click:** clicking a host opens the response httpx stored
   for it (`output/response/…`), as text in a dialog, up to 1 MiB of it, with
-  **Copy**, **Download** and **Open** buttons for that response. The
+  **Copy**, **Download** and **Open** buttons for that response, and **←**
+  and **→** moving through the responses on the page (with **Esc** or
+  **Close** closing it). The
   Results page's probed-host table does the same, and shows the same
   screenshot thumbnails and hover previews; there its slideshow walks the
   rows on the page.

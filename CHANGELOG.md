@@ -7,6 +7,9 @@ version.
 
 ## Unreleased
 
+- Recon's stored-response dialog now walks the page's HTTP responses with the
+  ← and → keys (with a position count and an Esc/arrow hint beneath the
+  response), just as the screenshot slideshow walks its rows.
 - Recon's HTTP probe tables now show a screenshot thumbnail for every host
   that has a capture, with the image linked directly so it opens even without
   JavaScript; clicking it still opens the slideshow, and a failed image load

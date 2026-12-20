@@ -134,7 +134,7 @@ dialog.probe-slides { width: min(1500px, 96vw); max-width: 96vw; max-height: 94v
 dialog.probe-slides::backdrop { background: rgb(0 0 0 / 0.72); }
 .probe-slides-head { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); }
 .probe-slides-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.probe-slides-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.probe-slides-count, .probe-response-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .probe-slides-head .grow { flex: 1; }
 .probe-slides-zoom { display: inline-flex; gap: 6px; align-items: center; }
 .probe-slides-zoom button { min-width: 34px; }
@@ -154,7 +154,8 @@ dialog.probe-slides::backdrop { background: rgb(0 0 0 / 0.72); }
 .probe-slides-nav.next { right: 10px; }
 .probe-slides-nav.prev svg { transform: rotate(180deg); }
 .probe-slides-nav svg { width: 20px; height: 20px; }
-.probe-slides-note { margin: 0; padding: 8px 14px; color: var(--muted); font-size: 12px; text-align: center; }
+.probe-slides-note, .probe-response-note { margin: 0; padding: 8px 14px; color: var(--muted); font-size: 12px; text-align: center; }
+.probe-response-note { border-top: 1px solid var(--border); }
 dialog.probe-response { width: min(1000px, 94vw); max-height: 88vh; margin: auto; padding: 0; border: 1px solid var(--border);
   border-radius: 10px; background: var(--surface); color: var(--text); }
 dialog.probe-response::backdrop { background: rgb(0 0 0 / 0.45); }

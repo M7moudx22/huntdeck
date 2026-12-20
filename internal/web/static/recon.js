@@ -518,12 +518,14 @@
   // CNAME or IP) previews the screenshot httpx took of that host; clicking one
   // opens it large, with the page's other screenshots a click or arrow key
   // away. Clicking a host shows the response httpx stored, in a dialog rather
-  // than a new page (the link still works without JS).
+  // than a new page (the link still works without JS), with the page's other
+  // responses an arrow key away as well.
   function initProbe() {
     const pop = document.getElementById("probe-shot-pop");
     const popImg = document.getElementById("probe-shot-img");
     const dlg = document.getElementById("probe-response");
     const dlgTitle = document.getElementById("probe-response-title");
+    const dlgCount = document.getElementById("probe-response-count");
     const dlgBody = document.getElementById("probe-response-body");
     const dlgCopy = document.getElementById("probe-response-copy");
     const dlgDownload = document.getElementById("probe-response-download");
@@ -555,6 +557,9 @@
     let everyShots = null;
     let everyKey = "";
     let slidesHint = "Use ← and → for every screenshot · + and − to zoom · Esc to close";
+    let responses = [];
+    let responseAt = 0;
+    let responseSeq = 0;
     let zoom = 1;
     const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6];
 
@@ -786,7 +791,84 @@
       });
     }
 
-    document.addEventListener("click", async (e) => {
+    // Every stored response linked from this page, in table order, so the
+    // arrows walk them like the screenshot slideshow walks its rows.
+    function responseItems() {
+      const list = [];
+      const seen = new Set();
+      for (const a of document.querySelectorAll("a[data-probe-response]")) {
+        const url = a.dataset.probeResponse;
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        list.push({ url, label: a.textContent.trim() });
+      }
+      return list;
+    }
+
+    async function showResponse(i) {
+      if (!canResponse || !responses.length) return;
+      responseAt = (i + responses.length) % responses.length;
+      const item = responses[responseAt];
+      dlgTitle.textContent = item.label;
+      dlgBody.textContent = "Loading…";
+      dlgBody.scrollTop = 0;
+      if (dlgCount) dlgCount.textContent = responseAt + 1 + " / " + responses.length;
+      // Copy, save and open all point at this host's response.
+      if (dlgCopy) dlgCopy.dataset.copyUrl = item.url;
+      if (dlgDownload) {
+        dlgDownload.href = item.url;
+        dlgDownload.download = item.label.replace(/[^a-z0-9._-]+/gi, "_") + ".txt";
+      }
+      if (dlgOpen) dlgOpen.href = item.url;
+      // An arrow pressed while a response is still loading wins: only the
+      // latest request may fill the dialog.
+      const seq = ++responseSeq;
+      try {
+        const res = await fetch(item.url, {
+          headers: { Accept: "text/plain" },
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (seq !== responseSeq) return;
+        if (!res.ok) {
+          dlgBody.textContent = "The response couldn't be read (" + res.status + ").";
+          return;
+        }
+        const text = await res.text();
+        if (seq !== responseSeq) return;
+        dlgBody.textContent = text;
+      } catch {
+        if (seq !== responseSeq) return;
+        dlgBody.textContent = "The response couldn't be read.";
+      }
+    }
+
+    function openResponse(a) {
+      if (!canResponse) return;
+      responses = responseItems();
+      const i = responses.findIndex((item) => item.url === a.dataset.probeResponse);
+      if (!dlg.open) dlg.showModal();
+      showResponse(i < 0 ? 0 : i);
+    }
+
+    if (canResponse) {
+      document.addEventListener("keydown", (e) => {
+        if (!dlg.open || !responses.length) return;
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          showResponse(responseAt + 1);
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          showResponse(responseAt - 1);
+        }
+      });
+      dlg.addEventListener("close", () => {
+        responseSeq++;
+        responses = [];
+      });
+    }
+
+    document.addEventListener("click", (e) => {
       const shot = e.target.closest("[data-probe-shot]");
       if (shot && canSlides) {
         e.preventDefault();
@@ -796,28 +878,7 @@
       const a = e.target.closest("a[data-probe-response]");
       if (a && canResponse) {
         e.preventDefault();
-        const label = a.textContent.trim();
-        const url = a.dataset.probeResponse;
-        dlgTitle.textContent = label;
-        dlgBody.textContent = "Loading…";
-        // Copy, save and open all point at this host's response.
-        if (dlgCopy) dlgCopy.dataset.copyUrl = url;
-        if (dlgDownload) {
-          dlgDownload.href = url;
-          dlgDownload.download = label.replace(/[^a-z0-9._-]+/gi, "_") + ".txt";
-        }
-        if (dlgOpen) dlgOpen.href = url;
-        if (!dlg.open) dlg.showModal();
-        try {
-          const res = await fetch(url, {
-            headers: { Accept: "text/plain" },
-            credentials: "same-origin",
-            cache: "no-store",
-          });
-          dlgBody.textContent = res.ok ? await res.text() : "The response couldn't be read (" + res.status + ").";
-        } catch {
-          dlgBody.textContent = "The response couldn't be read.";
-        }
+        openResponse(a);
         return;
       }
       if (canResponse && e.target === dlg) dlg.close();

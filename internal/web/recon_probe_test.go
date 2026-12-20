@@ -378,6 +378,12 @@ func TestReconShotsListAndResultsLinks(t *testing.T) {
 	if strings.Contains(body, `class="mono probe-host" data-probe-shot`) {
 		t.Error("the Results page host still carries the screenshot preview")
 	}
+	if !strings.Contains(body, `id="probe-response-note"`) || !strings.Contains(body, "Use ← and → for the HTTP responses on this page") {
+		t.Errorf("Results page has no response keyboard hint")
+	}
+	if !strings.Contains(body, `id="probe-response-count"`) {
+		t.Errorf("Results page has no response position count")
+	}
 	for _, want := range []string{`id="probe-response"`, `id="probe-slides"`, `id="probe-slides-zoom-in"`, `id="probe-shot-pop"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the Results page lacks %q", want)
