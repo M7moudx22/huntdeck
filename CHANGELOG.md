@@ -7,6 +7,12 @@ version.
 
 ## Unreleased
 
+- Recon's HTTP probe tables now show a screenshot thumbnail for every host
+  that has a capture, with the image linked directly so it opens even without
+  JavaScript; clicking it still opens the slideshow, and a failed image load
+  says so instead of appearing empty. Missing screenshot/response responses
+  are no longer cacheable, so a capture that appears after a mount or worker
+  delay is picked up on the next try.
 - The Recon page's program picker now has platform tags (All platforms,
   HackerOne, Bugcrowd, and so on) to narrow the list to one platform; the
   platform filter also applies to Queue all programs, Run all programs and

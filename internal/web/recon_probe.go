@@ -541,6 +541,9 @@ func (s *server) searchProbeResponses(job *store.ReconJob, probes []store.ReconP
 }
 
 func (s *server) reconProbeFile(w http.ResponseWriter, r *http.Request, shot bool) {
+	// A missing capture tried before the worker's files are mounted or copied
+	// must not leave a cached 404 in the browser once it exists.
+	w.Header().Set("Cache-Control", "no-store")
 	if s.ReadOnly || s.ReconFiles == "" {
 		http.NotFound(w, r)
 		return

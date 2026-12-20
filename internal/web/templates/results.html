@@ -73,6 +73,7 @@
     <table class="fixed recon-probes">
       <thead><tr>
         <th aria-sort="{{.SortAria "host"}}"><a href="{{.SortURL "host"}}">Host{{.SortMark "host"}}</a></th>
+        <th class="probe-shot-col">Screenshot</th>
         <th aria-sort="{{.SortAria "program"}}"><a href="{{.SortURL "program"}}">Program{{.SortMark "program"}}</a></th>
         <th class="probe-status" aria-sort="{{.SortAria "status"}}"><a href="{{.SortURL "status"}}">Status{{.SortMark "status"}}</a></th>
         <th aria-sort="{{.SortAria "title"}}"><a href="{{.SortURL "title"}}">Title{{.SortMark "title"}}</a></th>
@@ -82,6 +83,7 @@
       </tr></thead>
       <tbody>{{range .Probes}}<tr>
         <td class="mono probe-host">{{if .RespURL}}<a class="probe-open" href="{{.RespURL}}" target="_blank" rel="noopener" data-probe-response="{{.RespURL}}" title="Show the response httpx stored for this host">{{.URL}}</a>{{else}}{{.URL}}{{end}}</td>
+        <td class="probe-shot-cell">{{if .ShotURL}}<a class="probe-thumb" href="{{.ShotURL}}" target="_blank" rel="noopener" data-probe-shot="{{.ShotURL}}" title="Open the screenshot of {{.URL}}" aria-label="Open screenshot of {{.URL}}"><img src="{{.ShotURL}}" alt="" loading="lazy" decoding="async"></a>{{else}}<span class="zero">—</span>{{end}}</td>
         <td>{{template "pname" (plink .Program)}}</td>
         <td class="probe-status"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}>{{if .Status}}<span class="chip recon-http-{{.Class}}">{{.Status}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
         <td class="probe-title"{{with .ShotURL}} data-probe-shot="{{.}}"{{end}}>{{if .Title}}<span title="{{.Title}}">{{.Title}}</span>{{else}}<span class="zero">—</span>{{end}}</td>

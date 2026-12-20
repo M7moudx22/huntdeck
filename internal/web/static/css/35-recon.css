@@ -96,6 +96,12 @@
 .chip.recon-http-4 { background: var(--warn-weak); color: var(--warn); }
 .chip.recon-http-5 { background: var(--bad-weak); color: var(--bad); }
 .chip.recon-http-none { background: var(--surface-3); color: var(--muted); }
+.recon-probes .probe-shot-col { width: 96px; }
+.recon-probes .probe-shot-cell { vertical-align: middle; }
+.probe-thumb { display: block; width: 72px; height: 44px; overflow: hidden; border: 1px solid var(--border);
+  border-radius: 5px; background: var(--surface-2); }
+.probe-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.probe-thumb:hover, .probe-thumb:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .recon-probes .probe-port { width: 74px; font-variant-numeric: tabular-nums; }
 .recon-probes .probe-shot[data-probe-shot] { border-bottom: 1px dotted var(--muted); }
 .recon-probes .probe-status { width: 152px; }

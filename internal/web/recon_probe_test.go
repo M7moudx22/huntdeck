@@ -106,6 +106,12 @@ func TestReconProbeFiles(t *testing.T) {
 			t.Errorf("%s lacks the screenshot preview", cell)
 		}
 	}
+	// Every captured host also has a visible thumbnail link that opens the
+	// raw image if JavaScript is unavailable.
+	thumb := `class="probe-thumb" href="/recon/` + itoa(job.ID) + `/probe/0/shot"`
+	if !strings.Contains(body, thumb) {
+		t.Errorf("job page lacks its screenshot thumbnail link %s", thumb)
+	}
 	if res, body = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID)+"/probe/0/shot", nil, nil); res.StatusCode != http.StatusOK {
 		t.Fatalf("screenshot = %d: %s", res.StatusCode, body)
 	} else if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "image/png") {
@@ -123,8 +129,13 @@ func TestReconProbeFiles(t *testing.T) {
 	if res, _ = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID)+"/probe/9/response", nil, nil); res.StatusCode != http.StatusNotFound {
 		t.Errorf("missing response = %d; want 404", res.StatusCode)
 	}
+	if res, _ = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID)+"/probe/9/response", nil, nil); res.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("missing response Cache-Control = %q; want no-store", res.Header.Get("Cache-Control"))
+	}
 	if res, _ = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID)+"/probe/2/shot", nil, nil); res.StatusCode != http.StatusNotFound {
 		t.Errorf("empty screenshot = %d; want 404", res.StatusCode)
+	} else if res.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("missing screenshot Cache-Control = %q; want no-store", res.Header.Get("Cache-Control"))
 	}
 	// A host's directory supplies a preview when its own file is empty.
 	res, body = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID), nil, nil)
@@ -360,6 +371,9 @@ func TestReconShotsListAndResultsLinks(t *testing.T) {
 	}
 	if !strings.Contains(body, `data-probe-response="/recon/`+id+`/probe/0/response"`) {
 		t.Errorf("Results page host has no response link")
+	}
+	if !strings.Contains(body, `class="probe-thumb" href="/recon/`+id+`/probe/0/shot"`) {
+		t.Errorf("Results page has no screenshot thumbnail link")
 	}
 	if strings.Contains(body, `class="mono probe-host" data-probe-shot`) {
 		t.Error("the Results page host still carries the screenshot preview")

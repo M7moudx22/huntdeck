@@ -290,8 +290,10 @@ runs could overwrite httpx's own index when they shared a directory.
   with a whole-program run also writing `latest_subs_httpx.txt`.
 - **On the run's page:** a table of the hosts httpx probed (failed attempts
   shown as `FAILED`), 100 per page
-  with Previous/Next, one column per field: Host, Port, Status, Title, Tech,
-  Length, Server, CNAME and IP. Only the status is coloured, so a 403 reads
+  with Previous/Next, one column per field: Host, Screenshot, Port, Status,
+  Title, Tech, Length, Server, CNAME and IP. The Screenshot column shows a
+  thumbnail for every host this run captured; clicking it opens the
+  slideshow, or the raw PNG if JavaScript is off. Only the status is coloured, so a 403 reads
   orange and a 200 green at a glance; the rest of the row stays plain. It has
   its own filter (host, title, technology, IP, …), a **View all list** button
   that puts every host on one page (with **Show 100 per page** to go back),
@@ -315,9 +317,10 @@ runs could overwrite httpx's own index when they shared a directory.
   of each response, at most 5,000 responses or 64 MiB per search, and the page
   says when it stopped short; narrow the host filter to search the rest. Without the `/recon`
   mount (below) there is nothing to read, so the box doesn't appear.
-- **Screenshots on hover and click:** hovering a row's port, status, title,
-  tech, length, server, CNAME or IP shows the screenshot `-ss` took of that
-  URL; clicking any of them opens it large, with **Previous**/**Next**
+- **Screenshots on hover and click:** the Screenshot thumbnail previews the
+  capture inline and opens it; hovering a row's port, status, title, tech,
+  length, server, CNAME or IP also shows the screenshot `-ss` took of that
+  URL, and clicking any of them opens it large, with **Previous**/**Next**
   buttons and the ← and → keys moving through every host of the run that has
   a capture (the table shows 100 hosts a page, the slideshow doesn't), **+**
   and **−** (or the zoom buttons, and `0` for **Fit**) zooming in and out,
@@ -332,8 +335,9 @@ runs could overwrite httpx's own index when they shared a directory.
 - **Responses on click:** clicking a host opens the response httpx stored
   for it (`output/response/…`), as text in a dialog, up to 1 MiB of it, with
   **Copy**, **Download** and **Open** buttons for that response. The
-  Results page's probed-host table does the same, and previews screenshots
-  the same way; there its slideshow walks the rows on the page.
+  Results page's probed-host table does the same, and shows the same
+  screenshot thumbnails and hover previews; there its slideshow walks the
+  rows on the page.
 - **The Results page** narrows its probed hosts by status class too, sorts
   either list by any header (hosts by host, program, status, title, tech or
   IP; subdomains by name, first or last sighting), and links each host to

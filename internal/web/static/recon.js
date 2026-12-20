@@ -554,6 +554,7 @@
     // it: the table shows 100 a page, the slideshow shouldn't.
     let everyShots = null;
     let everyKey = "";
+    let slidesHint = "Use ← and → for every screenshot · + and − to zoom · Esc to close";
     let zoom = 1;
     const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6];
 
@@ -640,6 +641,9 @@
     }
 
     if (canSlides) {
+      slidesImg.addEventListener("error", () => {
+        if (slidesNote) slidesNote.textContent = "This screenshot couldn't be loaded. Open its link in the table to try the raw image.";
+      });
       if (zoomIn) zoomIn.addEventListener("click", () => stepZoom(1));
       if (zoomOut) zoomOut.addEventListener("click", () => stepZoom(-1));
       if (zoomReset) zoomReset.addEventListener("click", resetZoom);
@@ -656,6 +660,7 @@
       }
       if (slidesTitle) slidesTitle.textContent = shot.label;
       if (slidesCount) slidesCount.textContent = at + 1 + " / " + shots.length;
+      if (slidesNote) slidesNote.textContent = slidesHint;
       applyZoom();
       // Warm the neighbours so the arrows feel instant.
       for (const d of [-1, 1]) {
@@ -721,7 +726,8 @@
         const host = row && row.querySelector(".probe-host");
         shots.push({src, label: (host ? host.textContent : c.title || "").trim()});
       }
-      if (slidesNote) slidesNote.textContent = "Use ← and → for the screenshots on this page · + and − to zoom · Esc to close";
+      slidesHint = "Use ← and → for the screenshots on this page · + and − to zoom · Esc to close";
+      if (slidesNote) slidesNote.textContent = slidesHint;
       resetZoom();
       const first = shots.findIndex((s) => s.src === cell.dataset.probeShot);
       showAt(first < 0 ? 0 : first);
@@ -730,7 +736,8 @@
       // on the screenshot that is open (the user may have arrowed already).
       jobShots().then((list) => {
         if (!list || !slides.open) return;
-        if (slidesNote) slidesNote.textContent = "Use ← and → for every screenshot of this run · + and − to zoom · Esc to close";
+        slidesHint = "Use ← and → for every screenshot of this run · + and − to zoom · Esc to close";
+        if (slidesNote) slidesNote.textContent = slidesHint;
         const current = shots[at];
         const i = current ? list.findIndex((s) => s.src === current.src) : -1;
         if (i >= 0) {
