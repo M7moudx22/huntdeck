@@ -77,7 +77,7 @@ import importlib.util, json, os, pathlib, sys, tempfile
 spec = importlib.util.spec_from_file_location("worker", os.environ["WORKER_SCRIPT"])
 w = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(w)
-assert w.VERSION == "15", w.VERSION
+assert w.VERSION == "16", w.VERSION
 args = w.verbose_cli_args(["-silent", "-all", "-v", "-nc", "-no-color", "-t", "50"])
 assert args == ["-all", "-t", "50", "-v", "-nc"], args
 assert "-probe" in w.HTTPX_ARGS, w.HTTPX_ARGS
@@ -129,6 +129,48 @@ with tempfile.TemporaryDirectory() as td:
     assert w.probe_input_covered("live.example", hosts, pairs)
     assert w.probe_input_covered("current.example", hosts, pairs)
     assert w.probe_input_covered("dead-current.example", hosts, pairs)
+with tempfile.TemporaryDirectory() as td:
+    root = pathlib.Path(td)
+    w.OUT_DIR = root
+    now = 1_700_000_000.0
+    old = now - 31 * 86400
+    recent = now - 29 * 86400
+    prog = root / "hackerone" / "acme"
+    for sub, name in (("screenshot", "shot.png"), ("response", "resp.txt")):
+        d = prog / "output" / sub / "host.example"
+        d.mkdir(parents=True)
+        oldf = d / ("old_" + name)
+        oldf.write_bytes(b"x" * 100)
+        os.utime(oldf, (old, old))
+        newf = d / ("new_" + name)
+        newf.write_bytes(b"y" * 50)
+        os.utime(newf, (recent, recent))
+    zero = prog / "output" / "screenshot" / "host.example" / "zero.png"
+    zero.write_bytes(b"")
+    os.utime(zero, (now - 7200, now - 7200))
+    emptyhost = prog / "output" / "response" / "empty.example"
+    emptyhost.mkdir(parents=True)
+    result = prog / "12_program_subs.txt"
+    result.write_text("a.example\n", encoding="utf-8")
+    os.utime(result, (old, old))
+    batch = root / ".batch-dead"
+    batch.mkdir()
+    (batch / "scratch.txt").write_text("x", encoding="utf-8")
+    os.utime(batch, (now - 7 * 3600, now - 7 * 3600))
+    fresh = root / ".batch-live"
+    fresh.mkdir()
+    removed, folders = w.cleanup_outputs(max_age_days=30, now=now)
+    assert removed == 3, removed
+    assert folders == 1, folders
+    assert not (prog / "output" / "screenshot" / "host.example" / "old_shot.png").exists()
+    assert (prog / "output" / "screenshot" / "host.example" / "new_shot.png").exists()
+    assert not (prog / "output" / "response" / "host.example" / "old_resp.txt").exists()
+    assert (prog / "output" / "response" / "host.example" / "new_resp.txt").exists()
+    assert not zero.exists()
+    assert not emptyhost.exists()
+    assert result.exists()
+    assert w.clean_stale_batches(now=now) == 1
+    assert not batch.exists() and fresh.exists()
 assert w.job_log_ids({"id": 7, "_log_job_ids": [7, 8]}) == [7, 8]
 assert w.job_log_ids({"id": 7}) == [7]
 assert w.clean_log_text(" \x00\r\n") == ""

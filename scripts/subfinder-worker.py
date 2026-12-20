@@ -55,6 +55,9 @@ Settings (environment variables):
                               "answered" to skip 404, 410 and 5xx pages
     HUNTDECK_KEEP_RUNS        how many of a program's latest runs to keep on
                               this disk (default 2; 0 keeps every run)
+    HUNTDECK_KEEP_CAPTURE_DAYS  days to keep screenshots and stored responses
+                              before the worker's daily cleanup removes them
+                              (default 30; 0 keeps every capture)
     HUNTDECK_RECON_BATCH_JOBS how many queued jobs one subfinder and httpx run
                               covers (default 25; 1 or 0 turns batching off)
     HUNTDECK_RECON_BATCH_DOMAINS  the batch's domain budget: stop claiming
@@ -161,6 +164,10 @@ HTTPX_SHOT_CODES = os.environ.get("HUNTDECK_HTTPX_SHOT_CODES", "all").strip().lo
 # kept for the newest KEEP_RUNS job IDs; older ones are removed after a
 # successful upload. 0 keeps everything.
 KEEP_RUNS = int(os.environ.get("HUNTDECK_KEEP_RUNS", "2"))
+# The daily cleanup removes screenshots and stored responses older than this;
+# subdomain and httpx result files stay. 0 keeps every capture.
+KEEP_CAPTURE_DAYS = float(os.environ.get("HUNTDECK_KEEP_CAPTURE_DAYS", "30"))
+CLEANUP_EVERY = 24 * 3600  # seconds between automatic output cleanups
 # Several queued programs share one subfinder (-dL) and one httpx (-l) run:
 # the batch claims until it has this many jobs or domains, then splits the
 # found hosts back to the job (program) each belongs to. 0 or 1 jobs turns
@@ -181,7 +188,7 @@ CIDR_HOSTS = max(0, int(os.environ.get("HUNTDECK_RECON_CIDR_HOSTS", "65536")))
 # addresses of a large range say nothing (they're mostly the network's own
 # reserved space), so probing them would be noise, not coverage.
 IPV6_MAX_ADDRESSES = 4096
-VERSION = "15"
+VERSION = "16"
 MAX_RESULTS = 1000000
 MAX_PROBE_LINES = 200000
 HEARTBEAT_EVERY = 10  # seconds while a run is going; also how soon a stop reaches it
@@ -195,6 +202,7 @@ _purge = ""        # a request to delete the saved output, from HuntDeck
 _last_purge = ""   # the purge request already carried out
 _paused_jobs = set()  # jobs paused individually, from the last heartbeat
 _state_lock = threading.RLock()  # chunk threads share one heartbeat/state
+_cleanup_lock = threading.Lock()  # one automatic output cleanup at a time
 
 
 def stopping():
@@ -736,7 +744,7 @@ def prune_outputs(program_dir, keep=2):
     """Leave the newest `keep` captures and stored responses per host.
 
     Each scan writes new files (httpx names a capture by URL hash, adding _1,
-    _2 when a name is taken), so without this a 14-day rescan grows every
+    _2 when a name is taken), so without this a monthly rescan grows every
     host's directory for ever. Zero-byte captures are removed: they are a page
     Chrome could not load, never a preview, and their name would otherwise
     push the next capture to a _1 suffix. keep <= 0 keeps every file."""
@@ -778,6 +786,90 @@ def prune_outputs(program_dir, keep=2):
                     p.unlink()
                 except OSError:
                     pass
+
+
+def human_size(n):
+    """A byte count as a short human-readable string."""
+    n = float(n)
+    if n >= 1024 ** 3:
+        return f"{n / 1024 ** 3:.2f} GB"
+    if n >= 1024 ** 2:
+        return f"{n / 1024 ** 2:.1f} MB"
+    if n >= 1024:
+        return f"{n / 1024:.1f} KB"
+    return f"{int(n)} B"
+
+
+def cleanup_outputs(max_age_days=None, now=None):
+    """Remove old screenshots and stored responses, zero-byte captures and
+    empty host folders from the output directory.
+
+    The daily cleanup keeps subdomain and httpx result files; it only prunes
+    the captures and responses that older job pages point at. A file older
+    than max_age_days is removed; zero-byte captures are removed once they
+    are an hour old so a capture still being written isn't touched. Returns
+    (files removed, folders removed)."""
+    if max_age_days is None:
+        max_age_days = KEEP_CAPTURE_DAYS
+    if now is None:
+        now = time.time()
+    cutoff = now - max_age_days * 86400 if max_age_days > 0 else None
+    removed = 0
+    freed = 0
+    folders = 0
+    try:
+        outputs = list(OUT_DIR.glob("*/*/output"))
+    except OSError as e:
+        log(f"cleanup: couldn't read {OUT_DIR}: {e}")
+        return 0, 0
+    for output in outputs:
+        for sub, exts in (("screenshot", (".png",)), ("response", None)):
+            root = output / sub
+            try:
+                hosts = list(os.scandir(root))
+            except OSError:
+                continue
+            for host in hosts:
+                try:
+                    if not host.is_dir(follow_symlinks=False):
+                        continue
+                    entries = list(os.scandir(host.path))
+                except OSError:
+                    continue
+                kept = 0
+                for entry in entries:
+                    try:
+                        if not entry.is_file(follow_symlinks=False):
+                            kept += 1
+                            continue
+                        if exts and not entry.name.lower().endswith(exts):
+                            kept += 1
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    age = now - st.st_mtime
+                    remove = (st.st_size == 0 and age > 3600) or \
+                        (cutoff is not None and st.st_mtime < cutoff)
+                    if remove:
+                        try:
+                            os.unlink(entry.path)
+                            removed += 1
+                            freed += st.st_size
+                            continue
+                        except OSError:
+                            pass
+                    kept += 1
+                if kept == 0:
+                    try:
+                        os.rmdir(host.path)
+                        folders += 1
+                    except OSError:
+                        pass
+    if removed or folders:
+        log(f"cleanup: removed {removed} old capture/response file(s) and "
+            f"{folders} empty folder(s), freeing {human_size(freed)}")
+    return removed, folders
 
 
 def run_subfinder(job, out_path, targets, stop):
@@ -1743,23 +1835,43 @@ def clean_shot_files(procs, extra):
     return errors
 
 
-def clean_stale_batches(max_age=6 * 3600):
+def clean_stale_batches(max_age=6 * 3600, now=None):
     """Remove a batch's scratch directory left behind by a worker that was
     killed outright (a normal stop removes it). Anything younger than the
     longest a batch can take is left alone, so a second worker sharing the
     directory is safe."""
+    if now is None:
+        now = time.time()
+    removed = 0
     try:
         paths = list(OUT_DIR.glob(".batch-*"))
     except OSError:
-        return
-    now = time.time()
+        return 0
     for path in paths:
         try:
             if now - path.stat().st_mtime > max_age:
                 shutil.rmtree(path, ignore_errors=True)
+                removed += 1
                 log(f"removed an abandoned batch directory: {path}")
         except OSError:
             pass
+    return removed
+
+
+def start_cleanup():
+    """Start one background output cleanup if one isn't already running."""
+    if not _cleanup_lock.acquire(blocking=False):
+        return False
+
+    def work():
+        try:
+            clean_stale_batches()
+            cleanup_outputs()
+        finally:
+            _cleanup_lock.release()
+
+    threading.Thread(target=work, name="huntdeck-cleanup", daemon=True).start()
+    return True
 
 
 def save_latest(job, out_path, results, probe_path):
@@ -2109,7 +2221,10 @@ def main():
     log(f"worker {NAME}: {URL}, subfinder {SUBFINDER}, output {OUT_DIR}")
     clean_stale_batches()
     heartbeat(force=True, restarted=True)
+    next_cleanup = 0.0
     while not _stop:
+        if time.monotonic() >= next_cleanup and start_cleanup():
+            next_cleanup = time.monotonic() + CLEANUP_EVERY
         if _purge and _purge != _last_purge:
             token = _purge
             purge_output()

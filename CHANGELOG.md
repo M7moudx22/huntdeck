@@ -7,6 +7,13 @@ version.
 
 ## Unreleased
 
+- The recon worker now cleans its output directory daily: screenshots and
+  stored responses older than 30 days are removed
+  (`HUNTDECK_KEEP_CAPTURE_DAYS`, `0` keeps every capture), along with
+  abandoned `.batch-*` scratch directories, zero-byte captures and empty host
+  folders; subdomain and httpx result files are kept. Scheduled whole-program
+  rescans now run monthly instead of every two weeks
+  (`HUNTDECK_RECON_RESCAN`, default `720h`).
 - The Recon page's jobs list now shows each job's program with the Programs
   list's metric columns: HuntScore, bounty, total paid, average bounty,
   paid / received / valid over the last 90 days with their charts, response,

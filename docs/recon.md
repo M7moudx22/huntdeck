@@ -93,9 +93,9 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
 - **A clean slate.** **Delete all jobs** on the Recon page (with a
   confirmation) removes every run, probed host and subdomain. The worker's
   files stay on its disk until **Delete saved files** is used.
-- **Every two weeks.** While a worker is checking in, HuntDeck queues a fresh
+- **Every month.** While a worker is checking in, HuntDeck queues a fresh
   whole-program run for every program **you have scanned before** whose last
-  run is older than `HUNTDECK_RECON_RESCAN` (default `336h`, two weeks), so
+  run is older than `HUNTDECK_RECON_RESCAN` (default `720h`, one month), so
   findings and the HTTP probe's pictures get refreshed without a click. Set
   it to `0` to only queue runs by hand. Programs you never ran, ignored
   programs, programs whose last run is recent, and programs with a job
@@ -144,6 +144,7 @@ HuntDeck: the Recon page shows it online, and queued jobs go to it.
 | `HUNTDECK_HTTPX_SHOT_ATTEMPTS` | `2` | Rounds of the pass: hosts still without a capture are tried again |
 | `HUNTDECK_HTTPX_SHOT_CODES` | `all` | Which hosts get a capture: `all`, or `answered` to skip 404, 410 and 5xx pages |
 | `HUNTDECK_KEEP_RUNS` | `2` | How many of a program's latest runs to keep, in HuntDeck and on disk (`0` keeps every run) |
+| `HUNTDECK_KEEP_CAPTURE_DAYS` | `30` | Days the worker keeps screenshots and stored responses before its daily cleanup removes them (`0` keeps every capture) |
 | `HUNTDECK_RECON_BATCH_JOBS` | `25` | How many queued jobs one subfinder and httpx run covers (`0` or `1` turns batching off) |
 | `HUNTDECK_RECON_BATCH_DOMAINS` | `100` | A batch's domain budget: stop claiming when the combined targets reach it (`0` = no cap) |
 | `HUNTDECK_RECON_CIDR_HOSTS` | `65536` | Addresses one job expands from its IP ranges; a larger range is cut off and the job's log says so |
@@ -262,7 +263,11 @@ coverage (`0`, the default, means no limit), and
 
 Captures are refreshed on every scan, so a rescan shows the current pages, and
 `HUNTDECK_KEEP_RUNS` captures per host are kept (older files and 0-byte
-captures, which mean the page did not load, are removed). Each job's captures are taken just before
+captures, which mean the page did not load, are removed). Once a day the
+worker also removes screenshots and stored responses older than
+`HUNTDECK_KEEP_CAPTURE_DAYS` (30 days by default; `0` keeps every capture),
+plus abandoned `.batch-*` scratch directories, zero-byte captures and empty
+host folders; subdomain and httpx result files are kept. Each job's captures are taken just before
 that job is uploaded and copied into its own `output/screenshot/` directory, so
 a program's page is complete (subdomains, probe rows, screenshots, responses)
 when the job appears instead of waiting for the whole batch's pass. Stored

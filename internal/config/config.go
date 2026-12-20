@@ -30,7 +30,7 @@ type Config struct {
 	ReconFiles string // HUNTDECK_RECON_FILES
 	// HUNTDECK_RECON_RESCAN: how often programs that have been scanned
 	// before get a fresh whole-program run while a worker is checking in
-	// (default 14 days). 0 leaves the queue to the user.
+	// (default 30 days). 0 leaves the queue to the user.
 	ReconRescan time.Duration // HUNTDECK_RECON_RESCAN
 	// HUNTDECK_KEEP_RUNS: how many of a program's runs to keep in the jobs
 	// list and on its Subdomains tab (default 2; 0 keeps every run). The
@@ -438,7 +438,7 @@ func Load(src Source) (Config, error) {
 	if cfg.ReconFiles != "" && !filepath.IsAbs(cfg.ReconFiles) {
 		r.errs = append(r.errs, fmt.Errorf("HUNTDECK_RECON_FILES %q: not an absolute path", cfg.ReconFiles))
 	}
-	cfg.ReconRescan = r.duration("HUNTDECK_RECON_RESCAN", 14*24*time.Hour)
+	cfg.ReconRescan = r.duration("HUNTDECK_RECON_RESCAN", 30*24*time.Hour)
 	cfg.ReconKeep = r.int("HUNTDECK_KEEP_RUNS", 2, 0, 1000)
 	cfg.SeedURL = seedURL(r.get("HUNTDECK_SEED_URL", DefaultSeedURL), &r.errs)
 	cfg.ExchangeRates = r.bool("HUNTDECK_EXCHANGE_RATES", true)

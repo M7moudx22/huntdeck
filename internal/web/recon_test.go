@@ -406,7 +406,7 @@ func TestReconRescan(t *testing.T) {
 	}
 	finish()
 	finish()
-	if n, err := s.reconRescanDue(ctx, 14*24*time.Hour); err != nil || n != 0 {
+	if n, err := s.reconRescanDue(ctx, 30*24*time.Hour); err != nil || n != 0 {
 		t.Fatalf("rescan after recent runs = %d, %v; want none", n, err)
 	}
 	if n, err := s.reconRescanDue(ctx, 0); err != nil || n != 0 {
