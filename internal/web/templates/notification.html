@@ -5,9 +5,10 @@
 <div class="fgrid">
 <form method="post" action="/settings/notifications{{if .ID}}/{{.ID}}{{end}}" class="channel-form" id="channel" data-preview="/settings/notifications/preview">
   {{if not .ID}}<input type="hidden" name="kind" value="{{.Kind}}">{{end}}
+  {{if .ID}}<input type="hidden" name="kind" value="{{.Kind}}">{{end}}
   <div class="pair2">
   <section class="panel">
-    <div class="panel-head"><h2>Where</h2>{{with .Where}}<span class="aside mono">{{.}}</span>{{else}}<span class="aside">{{channelKind $.Data.Kind}}</span>{{end}}</div>
+    <div class="panel-head"><h2>Where</h2>{{with .Where}}<span class="aside mono">{{.}}</span>{{else}}<span class="aside">{{.KindLabel}}</span>{{end}}</div>
     <div class="panel-body profile-form column">
       <label class="wide"><span>Name</span><input type="text" name="name" value="{{.Name}}" maxlength="60" required placeholder="e.g. Phone"></label>
       {{if eq .Kind "discord"}}
@@ -19,11 +20,27 @@
       <label class="wide"><span>Chat ID</span><input type="text" name="chat_id" value="{{.ChatID}}" maxlength="40" required placeholder="e.g. 123456789">
         <span class="muted small">Your user ID (ask @userinfobot), a group's (negative), or @channelname.</span></label>
       {{else}}
+      <label class="wide"><span>Provider</span><select name="provider" autocomplete="off">
+        {{range webhookProviders}}<option value="{{.Key}}"{{if $.Data.IsProvider .Key}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+        <span class="muted small">Slack incoming webhooks, ntfy topics and Pushover work without a separate HuntDeck bridge.</span></label>
+      {{if or (not .Provider) (eq .Provider "generic") (eq .Provider "")}}
       <label class="wide"><span>URL</span><input type="password" name="url" autocomplete="off" spellcheck="false" maxlength="500" {{if .ID}}placeholder="saved; enter a new one to replace it"{{else}}required placeholder="https://example.com/hooks/huntdeck"{{end}}>
         <span class="muted small">Gets a JSON POST per message (see the README for the format).</span></label>
       <label class="wide"><span>Signing secret</span><input type="password" name="secret" autocomplete="off" maxlength="200" placeholder="{{if .HasSecret}}saved; enter a new one to replace it{{else}}optional{{end}}">
         <span class="muted small">Signs each request: <code>X-HuntDeck-Signature: sha256=…</code> (HMAC of the body).</span></label>
       {{if .HasSecret}}<label class="check"><input type="checkbox" name="clear_secret" value="1"> Remove the secret</label>{{end}}
+      {{else if eq .Provider "slack"}}
+      <label class="wide"><span>Slack webhook URL</span><input type="password" name="url" autocomplete="off" spellcheck="false" maxlength="500" {{if .ID}}placeholder="saved; enter a new one to replace it"{{else}}required placeholder="https://hooks.slack.com/services/…"{{end}}>
+        <span class="muted small">Create an Incoming Webhook in your Slack workspace and paste its URL.</span></label>
+      {{else if eq .Provider "ntfy"}}
+      <label class="wide"><span>ntfy topic URL</span><input type="password" name="url" autocomplete="off" spellcheck="false" maxlength="500" {{if .ID}}placeholder="saved; enter a new one to replace it"{{else}}required placeholder="https://ntfy.sh/huntdeck"{{end}}>
+        <span class="muted small">The full topic address, including any self-hosted server and topic.</span></label>
+      {{else}}
+      <label class="wide"><span>Pushover application token</span><input type="password" name="token" autocomplete="off" spellcheck="false" maxlength="100" {{if .ID}}placeholder="{{if .HasToken}}saved; enter a new one to replace it{{else}}required{{end}}"{{else}}required{{end}}>
+        <span class="muted small">From pushover.net/apps/build.</span></label>
+      <label class="wide"><span>Pushover user key</span><input type="text" name="user" value="{{.User}}" autocomplete="off" spellcheck="false" maxlength="100" required>
+        <span class="muted small">Your user or delivery-group key from the Pushover dashboard.</span></label>
+      {{end}}
       {{end}}
     </div>
   </section>
@@ -35,6 +52,11 @@
       <label><span>Daily digest at</span><input type="time" name="digest_at" value="{{.DigestAt}}" class="digest-at">
         <span class="muted small">Empty: no digest. A digest sums up everything since the last one.</span></label>
       <label class="check"><input type="checkbox" name="enabled" value="1"{{if .Enabled}} checked{{end}}> Enabled</label>
+      <div class="pair2 quiet-hours">
+        <label><span>Quiet from</span><input type="time" name="quiet_from" value="{{.QuietFrom}}" class="digest-at"></label>
+        <label><span>Quiet until</span><input type="time" name="quiet_to" value="{{.QuietTo}}" class="digest-at"></label>
+      </div>
+      <p class="muted small">Instant messages that fall inside quiet hours wait until the window ends; digests still arrive at their time.</p>
     </div>
   </section>
   </div>
@@ -70,6 +92,12 @@
     <button type="submit" class="secondary act-test" formaction="/settings/notifications{{if .ID}}/{{.ID}}{{end}}/test" formnovalidate data-test>Send a test</button>
     <span class="act-result muted small" data-test-result role="status"></span>
     {{if .ID}}<button type="submit" form="delete-channel" class="ghost act-delete">Delete</button>{{end}}
+  </div>
+  <div class="panel-body preset-save">
+    <label><span>Save these choices as a preset</span>
+      <input type="text" name="preset_name" maxlength="60" placeholder="e.g. Private programs, instant" autocomplete="off">
+    </label>
+    <button type="submit" class="small secondary" formaction="/settings/notifications/presets" formnovalidate>Save preset</button>
   </div>
 </form>
 

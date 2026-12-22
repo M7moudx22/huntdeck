@@ -1,0 +1,31 @@
+{{define "content"}}{{with .Data}}
+<h1 class="m-heading">Export and import</h1>
+<p class="muted">Export the metadata that's yours: saved views, program tags, report notes, tags, follow-up dates, effort estimates and reminders, mail stars/labels/addresses and notification presets. No credentials, sessions, webhook URLs, platform data or report contents are included.</p>
+{{if .Error}}<p class="flash err" role="alert">{{.Error}}</p>{{end}}
+<div class="stack">
+<section class="panel">
+  <div class="panel-head"><h2>Export</h2><span class="aside">a JSON file you can import into another HuntDeck</span></div>
+  <form method="post" action="/settings/portability/export" class="panel-body">
+    <button type="submit" class="button"><svg class="i"><use href="#i-download"/></svg>Export JSON</button>
+  </form>
+</section>
+<section class="panel">
+  <div class="panel-head"><h2>Import</h2><span class="aside">adds what's new and keeps what's already here</span></div>
+  <form method="post" action="/settings/portability/import" enctype="multipart/form-data" class="panel-body">
+    <label><span>JSON file</span><input type="file" name="file" accept="application/json,.json"></label>
+    <label><span>or paste JSON</span><textarea name="data" rows="10" spellcheck="false" placeholder="{&quot;format&quot;:&quot;huntdeck-portable&quot;,&quot;version&quot;:1, …}"></textarea></label>
+    <button type="submit" class="button small">Import</button>
+  </form>
+</section>
+<section class="panel">
+  <div class="panel-head"><h2>History</h2></div>
+  {{if .Runs}}<div class="table-wrap"><table>
+    <thead><tr><th>When</th><th>Kind</th><th>Scope</th><th>Detail</th></tr></thead>
+    <tbody>{{range .Runs}}<tr>
+      <td><span title="{{datetime .At}}">{{ago .At}}</span></td><td>{{.Kind}}</td><td>{{.Scope}}</td>
+      <td class="small{{if .Error}} run-err{{end}}">{{if .Error}}{{.Error}}{{else}}{{.Detail}}{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>{{else}}<div class="empty-state small">No exports or imports yet.</div>{{end}}
+</section>
+</div>
+{{end}}{{end}}

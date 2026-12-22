@@ -1,0 +1,23 @@
+{{define "content"}}{{with .Data}}
+<h1 class="m-heading">Custom sources</h1>
+<p class="muted">Sources configured from <code>HUNTDECK_SOURCES</code>. Each test reads the document and validates it without polling. Locations aren't shown here.</p>
+{{if .Sources}}
+{{range .Sources}}
+<section class="panel">
+  <div class="panel-head"><h2>{{.Name}}</h2><span class="aside">{{if .Tested}}<span class="chip {{if .LastOK}}ok{{else}}failed{{end}}">{{if .LastOK}}last read ok{{else}}last read failed{{end}}</span>{{else}}<span class="chip req">never tested</span>{{end}}
+    {{if .Live}}<form method="post" action="/sources/{{.Name}}/test" class="inline"><button type="submit" class="secondary small">Test now</button></form>{{end}}</span></div>
+  {{if .Checks}}
+  <div class="table-wrap"><table>
+    <thead><tr><th>When</th><th>Result</th><th class="num">Programs</th><th>Error</th></tr></thead>
+    <tbody>{{range .Checks}}<tr>
+      <td><span title="{{datetime .CheckedAt}}">{{ago .CheckedAt}}</span></td>
+      <td><span class="chip {{if .OK}}ok{{else}}failed{{end}}">{{if .OK}}ok{{else}}failed{{end}}</span></td>
+      <td class="num">{{if .OK}}{{num .Programs}}{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="small {{if .Error}}run-err{{end}}">{{if .Error}}{{.Error}}{{else}}<span class="zero">—</span>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<div class="empty-state small">No tests yet. {{if .Live}}Test now reads it once.{{end}}</div>{{end}}
+</section>
+{{end}}
+{{else}}<div class="empty-state">No custom sources are configured. Add them with <code>HUNTDECK_SOURCES</code>; see <a class="link" href="/api">the API</a> and the documentation.</div>{{end}}
+{{end}}{{end}}

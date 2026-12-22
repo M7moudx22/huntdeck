@@ -56,13 +56,16 @@ type apiMyReportRow struct {
 	Comments          int              `json:"comments"`
 	DuplicateOf       string           `json:"duplicate_of"` // the original's ID on the platform, when it says
 	apiReportOriginal
-	Source       string             `json:"source"` // platform or manual
-	GoneAt       *time.Time         `json:"gone_at"`
-	SnoozedUntil *time.Time         `json:"snoozed_until"`
-	Muted        bool               `json:"muted"`
-	Edited       []string           `json:"edited"` // fields set by hand, which syncs leave alone
-	Earned       []apiAmount        `json:"earned"`
-	Payments     []apiReportPayment `json:"payments"`
+	Source        string             `json:"source"` // platform or manual
+	GoneAt        *time.Time         `json:"gone_at"`
+	SnoozedUntil  *time.Time         `json:"snoozed_until"`
+	Muted         bool               `json:"muted"`
+	Edited        []string           `json:"edited"` // fields set by hand, which syncs leave alone
+	FollowUpAt    *time.Time         `json:"follow_up_at"`
+	EffortMinutes int                `json:"effort_minutes"`
+	Tags          []string           `json:"tags"`
+	Earned        []apiAmount        `json:"earned"`
+	Payments      []apiReportPayment `json:"payments"`
 }
 
 type apiAmount struct {
@@ -97,7 +100,8 @@ func myReportJSON(r store.MyReport, now time.Time, quiet time.Duration) apiMyRep
 		CVSS: r.CVSS, SubmittedAt: r.SubmittedAt, FirstResponseAt: r.FirstResponseAt, TriagedAt: r.TriagedAt, FirstBountyAt: r.FirstBountyAt,
 		ClosedAt: r.ClosedAt, LastActivityAt: r.LastActivityAt, WaitingOn: r.WaitingOn, NeedsYou: reports.NeedsYou(r, now),
 		Stale: reports.Stale(r, now, quiet), Comments: r.Comments, DuplicateOf: r.DuplicateOf, Source: r.Source, GoneAt: r.GoneAt,
-		SnoozedUntil: r.SnoozedUntil, Muted: r.Muted, Edited: []string{}, Earned: amountsJSON(reports.ReportEarned(r)),
+		SnoozedUntil: r.SnoozedUntil, Muted: r.Muted, Edited: []string{}, FollowUpAt: r.FollowUpAt, EffortMinutes: r.EffortMinutes,
+		Tags: nonNil(r.Tags), Earned: amountsJSON(reports.ReportEarned(r)),
 		Payments: []apiReportPayment{}, apiReportOriginal: reportOriginalJSON(r)}
 	for _, f := range store.EditableReportFields {
 		if r.Edits[f] {
@@ -136,7 +140,7 @@ func (s *server) apiMyReports(w http.ResponseWriter, r *http.Request) {
 			shown = append(shown, rep)
 		}
 	}
-	sortReports(shown, q.Get("sort"), false)
+	sortReports(shown, q.Get("sort"), q.Get("rev") == "1")
 	out := apiMyReportListJSON{Total: len(shown), Reports: []apiMyReportRow{}}
 	for _, rep := range shown[min(offset, len(shown)):min(offset+limit, len(shown))] {
 		row := myReportJSON(rep, now, quiet)
@@ -169,6 +173,10 @@ type apiReportsAnalyticsJSON struct {
 	PerWeek        float64                `json:"reports_per_week"`
 	PerMonth       float64                `json:"reports_per_month"`
 	EarnedPerMonth float64                `json:"earned_per_month"`
+	EffortMinutes  int                    `json:"effort_minutes"`
+	EffortReports  int                    `json:"effort_reports"`
+	EffortEarned   float64                `json:"effort_earned"`
+	EarnedPerHour  float64                `json:"earned_per_hour"`
 	Months         []apiAnalyticsMonth    `json:"months"`
 	Severities     []apiAnalyticsSeverity `json:"severities"`
 	Agreement      apiAnalyticsAgreement  `json:"severity_agreement"`
@@ -306,7 +314,8 @@ func (s *server) apiReportsAnalytics(w http.ResponseWriter, r *http.Request) {
 		Reports: a.Reports, Open: a.Open, Decided: a.Decided, Valid: a.Valid, Duplicates: a.Duplicates, Informative: a.Informative,
 		Rejected: a.Rejected, Acceptance: rateJSON(a.Acceptance), DuplicateRate: rateJSON(a.DuplicateRate), Earned: amountsJSON(a.Earned),
 		MainCurrency: a.Main, PerWeek: math.Round(a.PerWeek*100) / 100, PerMonth: math.Round(a.PerMonth*100) / 100,
-		EarnedPerMonth: math.Round(a.EarnedPerMonth*100) / 100, Times: timesJSON(a.Times),
+		EarnedPerMonth: math.Round(a.EarnedPerMonth*100) / 100, EffortMinutes: a.EffortMinutes, EffortReports: a.EffortReports,
+		EffortEarned: math.Round(a.EffortEarned*100) / 100, EarnedPerHour: math.Round(a.EarnedPerHour()*100) / 100, Times: timesJSON(a.Times),
 		Agreement: apiAnalyticsAgreement{a.Agreement.Match, a.Agreement.Upgraded, a.Agreement.Downgraded, a.Agreement.Changed, a.Agreement.NotRated, a.Agreement.Unknown},
 		Originals: originalsJSON(a.Originals),
 		Months:    []apiAnalyticsMonth{}, Severities: []apiAnalyticsSeverity{}, Platforms: []apiAnalyticsPlatform{}, Programs: []apiAnalyticsProgram{}}

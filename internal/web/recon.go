@@ -107,18 +107,26 @@ func (d reconData) ClearProgramURL() string {
 // programReconView is a program's Subdomains tab: everything found for it,
 // its runs, and the workers that can run more.
 type programReconView struct {
-	Workers    []reconWorkerView
-	Online     bool
-	OutputDir  string
-	Jobs       []store.ReconJob
-	JobsTotal  int
-	Findings   []store.ReconFinding
-	Total      int
-	Query      string
-	Pager      pager
-	ExportURL  string
-	RunURL     string
-	DownloadOn bool
+	Workers     []reconWorkerView
+	Online      bool
+	OutputDir   string
+	Jobs        []store.ReconJob
+	JobsTotal   int
+	Findings    []store.ReconFinding
+	Total       int
+	Query       string
+	Pager       pager
+	ExportURL   string
+	RunURL      string
+	DownloadOn  bool
+	Overview    store.ReconOverview
+	HostStates  []store.ReconHostState
+	HostTotal   int
+	Changes     []store.ReconChangeRow
+	ChangeTotal int
+	Schedule    store.ReconSchedule
+	HasSchedule bool
+	Retention   int
 }
 
 func (s *server) recon(w http.ResponseWriter, r *http.Request) {
@@ -545,9 +553,31 @@ func (s *server) programRecon(ctx context.Context, p *store.ProgramDetail, r *ht
 	if err != nil {
 		return nil, err
 	}
+	overview, err := s.Store.ReconProgramOverview(ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	hosts, hostTotal, err := s.Store.ReconHostStates(ctx, p.ID, false, 50, 0)
+	if err != nil {
+		return nil, err
+	}
+	changes, changeTotal, err := s.Store.ReconChanges(ctx, store.ReconChangeFilter{ProgramID: p.ID, Limit: 20})
+	if err != nil {
+		return nil, err
+	}
+	schedule, hasSchedule, err := s.Store.ReconSchedule(ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	retention, err := s.Store.ReconRetention(ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
 	view := &programReconView{Workers: workers, Online: online, OutputDir: dir, Jobs: jobs, JobsTotal: total,
 		Findings: findings, Total: found, Query: q, Pager: newPager(r, perPage, found),
-		ExportURL: "/programs/" + p.Platform + "/" + p.Handle + "/subdomains.txt", DownloadOn: found > 0}
+		ExportURL: "/programs/" + p.Platform + "/" + p.Handle + "/subdomains.txt", DownloadOn: found > 0,
+		Overview: overview, HostStates: hosts, HostTotal: hostTotal, Changes: changes, ChangeTotal: changeTotal,
+		Schedule: schedule, HasSchedule: hasSchedule, Retention: retention}
 	return view, nil
 }
 
@@ -1036,10 +1066,17 @@ func (s *server) reconForgetWorker(w http.ResponseWriter, r *http.Request) {
 // finishes, so its jobs list matches the files the worker kept. A failure is
 // logged, not returned: the run itself is already saved.
 func (s *server) pruneReconRuns(ctx context.Context, programID int64) {
-	if s.ReconKeep <= 0 {
+	keep, err := s.Store.EffectiveReconKeep(ctx, programID, s.ReconKeep)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.Log.Warn("read recon retention", "program_id", programID, "err", err)
+		}
 		return
 	}
-	if err := s.Store.PruneReconJobs(ctx, programID, s.ReconKeep); err != nil && ctx.Err() == nil {
+	if keep <= 0 {
+		return
+	}
+	if err := s.Store.PruneReconJobs(ctx, programID, keep); err != nil && ctx.Err() == nil {
 		s.Log.Warn("prune old recon runs", "program_id", programID, "err", err)
 	}
 }

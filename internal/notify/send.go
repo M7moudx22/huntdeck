@@ -114,6 +114,90 @@ func (n *Notifier) sendTelegram(ctx context.Context, c Config, text string) erro
 	return err
 }
 
+func (n *Notifier) postForm(ctx context.Context, target string, form url.Values) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, &sendError{msg: "bad address", permanent: true}
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", "HuntDeck")
+	res, err := n.Client.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return nil, &sendError{msg: "request failed: " + err.Error()}
+	}
+	defer func() { _ = res.Body.Close() }()
+	reply, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		return reply, nil
+	}
+	e := &sendError{msg: fmt.Sprintf("HTTP %d", res.StatusCode)}
+	if s := strings.TrimSpace(string(reply)); s != "" {
+		e.msg += ": " + truncate(strings.Join(strings.Fields(s), " "), 200)
+	}
+	if res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		e.permanent = true
+	}
+	return reply, e
+}
+
+func (n *Notifier) sendSlack(ctx context.Context, c Config, text string) error {
+	body, _ := json.Marshal(map[string]any{"text": text, "mrkdwn": true})
+	_, err := n.post(ctx, c.URL, body, nil)
+	return err
+}
+
+func (n *Notifier) sendNtfy(ctx context.Context, c Config, text string) error {
+	h := http.Header{"X-Title": {"HuntDeck"}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL, strings.NewReader(text))
+	if err != nil {
+		return &sendError{msg: "bad address", permanent: true}
+	}
+	for k, v := range h {
+		req.Header[k] = v
+	}
+	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	req.Header.Set("User-Agent", "HuntDeck")
+	res, err := n.Client.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return &sendError{msg: "request failed: " + err.Error()}
+	}
+	defer func() { _ = res.Body.Close() }()
+	reply, _ := io.ReadAll(io.LimitReader(res.Body, 16<<10))
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		return nil
+	}
+	e := &sendError{msg: fmt.Sprintf("HTTP %d: %s", res.StatusCode, truncate(strings.Join(strings.Fields(string(reply)), " "), 200))}
+	if res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusNotFound {
+		e.permanent = true
+	}
+	return e
+}
+
+func (n *Notifier) sendPushover(ctx context.Context, c Config, text string) error {
+	form := url.Values{"token": {c.Token}, "user": {c.User}, "message": {text}, "title": {"HuntDeck"}}
+	reply, err := n.postForm(ctx, "https://api.pushover.net/1/messages.json", form)
+	if err != nil {
+		var se *sendError
+		if errors.As(err, &se) {
+			var r struct {
+				Errors []string `json:"errors"`
+			}
+			if json.Unmarshal(reply, &r) == nil && len(r.Errors) > 0 {
+				se.msg = "Pushover: " + truncate(strings.Join(r.Errors, "; "), 200)
+			}
+		}
+	}
+	return err
+}
+
 func (n *Notifier) sendWebhook(ctx context.Context, c Config, kind string, body []byte) error {
 	h := http.Header{"X-Huntdeck-Event": {kind}}
 	if c.Secret != "" {

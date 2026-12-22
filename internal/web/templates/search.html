@@ -1,0 +1,20 @@
+{{define "content"}}{{with .Data}}
+<h1 class="m-heading">Search</h1>
+<form method="get" action="/search/all" class="recon-search" role="search">
+  <label><span>Query</span><input type="search" name="q" value="{{.Query}}" autocomplete="off" spellcheck="false" maxlength="200"></label>
+  <button type="submit" class="button small">Search</button>
+</form>
+{{if .Query}}
+<p class="muted">Results for “{{.Query}}”. Hosts and URLs are checked against scope; program and report names are matched too. <a class="link" href="{{.ScopeURL}}">Check scope for this input</a>.</p>
+{{if .Res.Hits}}
+<div class="table-wrap"><table class="search-results">
+  <thead><tr><th>Kind</th><th>Result</th><th>Where</th></tr></thead>
+  <tbody>{{range .Res.Hits}}<tr>
+    <td><span class="chip">{{.Kind}}</span></td>
+    <td><a class="link" href="{{.URL}}">{{.Title}}</a></td>
+    <td class="muted small">{{or .Subtitle "—"}}</td>
+  </tr>{{end}}</tbody>
+</table></div>
+{{else}}<div class="empty-state">Nothing matched “{{.Query}}”. Try a host or URL in the scope check.</div>{{end}}
+{{else}}<p class="muted">Type a program, report title, mail subject or host. Press Ctrl/⌘-K anywhere for the quick search palette.</p>{{end}}
+{{end}}{{end}}

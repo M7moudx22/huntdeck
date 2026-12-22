@@ -18,12 +18,14 @@ import (
 // shown at all, the login browser's live display, isn't served.
 
 // readOnlyHidden are path prefixes a read-only install doesn't serve: the
-// user's own reports and mail are never shown there. Their main pages are
-// a tour instead (ownTours): what they show in your own copy, as a picture
-// of made-up data; nothing behind them is read.
+// user's own reports, mail, saved views, exported metadata, custom source
+// checks and recon are never shown there. Reports, analytics, mail and the
+// main own pages are a tour instead (ownTours): what they show in your own
+// copy, as a picture of made-up data; nothing behind them is read.
 var readOnlyHidden = []string{"/novnc", "/recon", "/results", "/api/v1/recon", "/api/v1/results", "/api/v1/results_httprobe",
 	"/api/v1/invites", "/api/v2/invites", "/settings/restart", "/reports", "/reports.csv", "/api/v1/reports", "/email",
-	"/api/v1/programs/*/credentials"}
+	"/api/v1/programs/*/credentials", "/views", "/api/v1/views", "/settings/portability", "/api/v1/portability",
+	"/sources", "/api/v1/sources"}
 
 // testCredentialsPath says whether path is a program's test credentials
 // (/api/v1/programs/{platform}/{handle}/credentials, and below): a

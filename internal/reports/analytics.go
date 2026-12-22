@@ -40,6 +40,9 @@ type Analytics struct {
 	ThisMonth                 int
 	ThisMonthEarned           []Amount
 	Months                    []Month
+	EffortMinutes             int     // effort logged on reports in the range
+	EffortReports             int     // reports in the range with effort logged
+	EffortEarned              float64 // money in Main earned by those reports
 	Severities                []SeverityRow
 	Agreement                 Agreement
 	Originals                 Originals // duplicates against their originals
@@ -47,6 +50,15 @@ type Analytics struct {
 	Programs                  []ProgramRow
 	Times                     Times
 	Span                      time.Duration // how long the range covers, for the rates
+}
+
+// EarnedPerHour is what the logged effort earned, in Main per hour; 0
+// with no effort logged.
+func (a Analytics) EarnedPerHour() float64 {
+	if a.EffortMinutes <= 0 {
+		return 0
+	}
+	return a.EffortEarned / (float64(a.EffortMinutes) / 60)
 }
 
 // Month is one month's reports by outcome and money awarded in it.
@@ -321,6 +333,11 @@ func Analyse(all []store.MyReport, rg Range, zone *time.Location, published map[
 			}
 		}
 		all3.add(r)
+		if r.EffortMinutes > 0 {
+			a.EffortMinutes += r.EffortMinutes
+			a.EffortReports++
+			a.EffortEarned += mainPaid
+		}
 
 		pr := plats[r.Platform]
 		if pr == nil {

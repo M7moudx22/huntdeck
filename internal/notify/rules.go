@@ -65,7 +65,7 @@ func (r Rules) Match(e Event) (Event, bool) {
 	if !r.Has(e.Kind) {
 		return e, false
 	}
-	if len(r.Platforms) > 0 && !slices.Contains(r.Platforms, e.Platform) {
+	if e.Kind != EventMailNew && len(r.Platforms) > 0 && !slices.Contains(r.Platforms, e.Platform) {
 		return e, false
 	}
 	p := e.Program
@@ -98,10 +98,12 @@ func (r Rules) Match(e Event) (Event, bool) {
 
 // Config is a channel's address and secrets (stored as JSON).
 type Config struct {
-	URL    string `json:"url,omitempty"`     // Discord webhook or webhook URL
-	Token  string `json:"token,omitempty"`   // Telegram bot token
-	ChatID string `json:"chat_id,omitempty"` // Telegram chat
-	Secret string `json:"secret,omitempty"`  // webhook signing secret, optional
+	URL      string `json:"url,omitempty"`      // Discord webhook, webhook URL or ntfy address
+	Token    string `json:"token,omitempty"`    // Telegram bot token or Pushover application token
+	ChatID   string `json:"chat_id,omitempty"`  // Telegram chat
+	Secret   string `json:"secret,omitempty"`   // webhook signing secret, optional
+	Provider string `json:"provider,omitempty"` // webhook provider: "" (generic), slack, ntfy or pushover
+	User     string `json:"user,omitempty"`     // Pushover user or group key
 }
 
 // ParseConfig reads a stored config.
@@ -121,6 +123,8 @@ var (
 	discordWebhook = regexp.MustCompile(`^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]+/[A-Za-z0-9_-]+$`)
 	telegramToken  = regexp.MustCompile(`^[0-9]{3,}:[A-Za-z0-9_-]{20,}$`)
 	telegramChat   = regexp.MustCompile(`^(?:-?[0-9]+|@[A-Za-z0-9_]{4,})$`)
+	slackWebhook   = regexp.MustCompile(`^https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+$`)
+	pushoverKey    = regexp.MustCompile(`^[A-Za-z0-9]{20,64}$`)
 )
 
 // Validate checks a config for a channel kind; errors are safe to show.
@@ -138,9 +142,30 @@ func (c Config) Validate(kind string) error {
 			return errors.New("the Telegram chat ID should be a number (negative for groups) or @channelname")
 		}
 	case store.NotifyWebhook:
-		u, err := url.Parse(c.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-			return errors.New("the webhook URL should be an http or https URL")
+		switch c.Provider {
+		case "", "generic":
+			u, err := url.Parse(c.URL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+				return errors.New("the webhook URL should be an http or https URL")
+			}
+		case "slack":
+			if !slackWebhook.MatchString(c.URL) {
+				return errors.New("the Slack webhook URL should look like https://hooks.slack.com/services/T…/B…/…")
+			}
+		case "ntfy":
+			u, err := url.Parse(c.URL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || strings.Trim(u.Path, "/") == "" {
+				return errors.New("the ntfy URL should be an http or https address including a topic, such as https://ntfy.sh/huntdeck")
+			}
+		case "pushover":
+			if !pushoverKey.MatchString(c.Token) {
+				return errors.New("the Pushover application token should be 30 letters and digits (from pushover.net/apps/build)")
+			}
+			if !pushoverKey.MatchString(c.User) {
+				return errors.New("the Pushover user key should be 30 letters and digits (from your Pushover dashboard)")
+			}
+		default:
+			return errors.New("unknown webhook provider")
 		}
 	default:
 		return fmt.Errorf("unknown channel kind %q", kind)
@@ -158,8 +183,19 @@ func (c Config) Masked(kind string) string {
 			return c.URL[:i] + "/…"
 		}
 	case store.NotifyWebhook:
-		if u, err := url.Parse(c.URL); err == nil {
-			return u.Scheme + "://" + u.Host + "/…"
+		switch c.Provider {
+		case "slack":
+			return "Slack webhook …"
+		case "ntfy":
+			if u, err := url.Parse(c.URL); err == nil {
+				return u.Scheme + "://" + u.Host + "/…"
+			}
+		case "pushover":
+			return "Pushover user …" + c.User[max(0, len(c.User)-4):]
+		default:
+			if u, err := url.Parse(c.URL); err == nil {
+				return u.Scheme + "://" + u.Host + "/…"
+			}
 		}
 	}
 	return "…"
@@ -189,4 +225,81 @@ func LastSlot(digestAt string, now time.Time, loc *time.Location) time.Time {
 		slot = time.Date(local.Year(), local.Month(), local.Day()-1, h, m, 0, 0, loc)
 	}
 	return slot.UTC()
+}
+
+// Providers are the webhook channel's providers, in display order.
+var ProviderLabels = map[string]string{"": "Webhook", "generic": "Webhook", "slack": "Slack", "ntfy": "ntfy", "pushover": "Pushover"}
+
+// ProviderLabel returns a config's provider name for display.
+func ProviderLabel(provider string) string {
+	if l, ok := ProviderLabels[provider]; ok {
+		return l
+	}
+	return "Webhook"
+}
+
+// ParseClock reads an HH:MM time; "" means none.
+func ParseClock(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", nil
+	}
+	t, err := time.Parse("15:04", s)
+	if err != nil {
+		return "", errors.New("the time should be like 22:00")
+	}
+	return t.Format("15:04"), nil
+}
+
+// ParseQuietHours reads the daily quiet window; both must be set and differ
+// or both empty.
+func ParseQuietHours(from, to string) (string, string, error) {
+	var err error
+	if from, err = ParseClock(from); err != nil {
+		return "", "", errors.New("quiet hours start: " + err.Error())
+	}
+	if to, err = ParseClock(to); err != nil {
+		return "", "", errors.New("quiet hours end: " + err.Error())
+	}
+	if (from == "") != (to == "") {
+		return "", "", errors.New("set both quiet hours start and end, or leave both empty")
+	}
+	if from != "" && from == to {
+		return "", "", errors.New("quiet hours start and end must differ")
+	}
+	return from, to, nil
+}
+
+// InQuietHours reports whether now falls in a channel's daily quiet window
+// and, if so, when it ends.
+func InQuietHours(from, to string, now time.Time, loc *time.Location) (time.Time, bool) {
+	if from == "" || to == "" || loc == nil {
+		return time.Time{}, false
+	}
+	fh, fm := clockMinutes(from)
+	th, tm := clockMinutes(to)
+	local := now.In(loc)
+	nowM := local.Hour()*60 + local.Minute()
+	var in bool
+	if fh*60+fm < th*60+tm {
+		in = nowM >= fh*60+fm && nowM < th*60+tm
+	} else {
+		in = nowM >= fh*60+fm || nowM < th*60+tm
+	}
+	if !in {
+		return time.Time{}, false
+	}
+	y, mo, d := local.Date()
+	end := time.Date(y, mo, d, th, tm, 0, 0, loc)
+	if !end.After(local) {
+		end = end.AddDate(0, 0, 1)
+	}
+	return end.UTC(), true
+}
+
+func clockMinutes(s string) (int, int) {
+	hh, mm, _ := strings.Cut(s, ":")
+	h, _ := strconv.Atoi(hh)
+	m, _ := strconv.Atoi(mm)
+	return h, m
 }

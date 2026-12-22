@@ -50,17 +50,22 @@ type MyReport struct {
 	// OriginalID and OriginalURL are the original's, when it's one of the
 	// user's own reports on the same platform (Original then comes from
 	// it).
-	OriginalID   *int64
-	OriginalURL  string
-	VRT          *platform.ReportVRT // nil when none is known
-	Source       string
-	GoneAt       *time.Time
-	SnoozedUntil *time.Time
-	Muted        bool
-	Edits        map[string]bool
-	FirstSeenAt  time.Time
-	UpdatedAt    time.Time
-	Payments     []MyPayment
+	OriginalID    *int64
+	OriginalURL   string
+	VRT           *platform.ReportVRT // nil when none is known
+	Source        string
+	GoneAt        *time.Time
+	SnoozedUntil  *time.Time
+	Muted         bool
+	FollowUpAt    *time.Time
+	EffortMinutes int
+	Tags          []string
+	// Reminders are the report's open reminders, earliest due first.
+	Reminders   []MyReportReminder
+	Edits       map[string]bool
+	FirstSeenAt time.Time
+	UpdatedAt   time.Time
+	Payments    []MyPayment
 }
 
 // MyPayment is money a report earned.
@@ -106,6 +111,8 @@ type ReportFilter struct {
 	Platform  string
 	ProgramID int64
 	IDs       []int64
+	Tag       string
+	FollowUp  bool // only reports with an open follow-up date set
 }
 
 const myReportCols = `r.id, r.platform, r.report_key, r.program_id, COALESCE(p.handle, r.program_handle),
@@ -113,7 +120,8 @@ const myReportCols = `r.id, r.platform, r.report_key, r.program_id, COALESCE(p.h
 	COALESCE(p.private, 0), r.title, r.url, r.state, r.raw_state, r.severity, r.severity_label, r.submitted_severity,
 	r.severity_changed, r.cvss_score, r.submitted_at, r.first_response_at, r.triaged_at, r.first_bounty_at, r.closed_at,
 	r.last_activity_at, r.last_program_activity_at, r.last_hunter_activity_at, r.waiting_on, r.comments, r.unread,
-	r.duplicate_of, r.source, r.gone_at, r.snoozed_until, r.muted, r.edits, r.first_seen_at, r.updated_at,
+	r.duplicate_of, r.source, r.gone_at, r.snoozed_until, r.muted, r.follow_up_at, r.effort_minutes, r.edits,
+	r.first_seen_at, r.updated_at,
 	r.original_severity, r.original_severity_from, r.original_cvss, r.original_submitted_at, r.original_state,
 	r.original_title, r.original_vrt, r.original_target, r.submitted_vrt, r.submitted_vrt_severity, r.vrt, r.vrt_severity,
 	(SELECT o.id FROM my_reports o WHERE r.duplicate_of <> '' AND o.platform = r.platform
@@ -124,7 +132,7 @@ func scanMyReport(sc interface{ Scan(...any) error }) (MyReport, error) {
 	var programID sql.NullInt64
 	var cvss sql.NullFloat64
 	var submitted, seen, updated, edits string
-	var firstResp, triaged, firstBounty, closed, lastAct, lastProg, lastHunter, gone, snoozed sql.NullString
+	var firstResp, triaged, firstBounty, closed, lastAct, lastProg, lastHunter, gone, snoozed, followUp sql.NullString
 	var orig platform.ReportOriginal
 	var origCVSS sql.NullFloat64
 	var origAt sql.NullString
@@ -133,7 +141,7 @@ func scanMyReport(sc interface{ Scan(...any) error }) (MyReport, error) {
 	err := sc.Scan(&r.ID, &r.Platform, &r.Key, &programID, &r.ProgramHandle, &r.ProgramName, &r.ProgramPrivate, &r.Title, &r.URL,
 		&r.State, &r.RawState, &r.Severity, &r.SeverityLabel, &r.SubmittedSeverity, &r.SeverityChanged, &cvss, &submitted,
 		&firstResp, &triaged, &firstBounty, &closed, &lastAct, &lastProg, &lastHunter, &r.WaitingOn, &r.Comments, &r.Unread,
-		&r.DuplicateOf, &r.Source, &gone, &snoozed, &r.Muted, &edits, &seen, &updated,
+		&r.DuplicateOf, &r.Source, &gone, &snoozed, &r.Muted, &followUp, &r.EffortMinutes, &edits, &seen, &updated,
 		&orig.Severity, &orig.SeverityFrom, &origCVSS, &origAt, &orig.State,
 		&orig.Title, &orig.VRT, &orig.Target, &vrt.Submitted, &vrt.SubmittedSeverity, &vrt.Now, &vrt.NowSeverity, &ownOrig)
 	if err != nil {
@@ -163,6 +171,7 @@ func scanMyReport(sc interface{ Scan(...any) error }) (MyReport, error) {
 	r.FirstResponseAt, r.TriagedAt, r.FirstBountyAt = parseTSPtr(firstResp), parseTSPtr(triaged), parseTSPtr(firstBounty)
 	r.ClosedAt, r.LastActivityAt, r.LastProgramAt = parseTSPtr(closed), parseTSPtr(lastAct), parseTSPtr(lastProg)
 	r.LastHunterAt, r.GoneAt, r.SnoozedUntil = parseTSPtr(lastHunter), parseTSPtr(gone), parseTSPtr(snoozed)
+	r.FollowUpAt = parseTSPtr(followUp)
 	r.Edits = parseEdits(edits)
 	return r, nil
 }
@@ -257,6 +266,13 @@ func (s *Store) myReports(ctx context.Context, f ReportFilter) ([]MyReport, erro
 		b, _ := json.Marshal(f.IDs)
 		where, args = append(where, "r.id IN (SELECT value FROM json_each(?))"), append(args, string(b))
 	}
+	if f.Tag != "" {
+		where, args = append(where, "EXISTS (SELECT 1 FROM my_report_tags mt WHERE mt.report_id = r.id AND mt.tag = ?)"),
+			append(args, strings.ToLower(strings.TrimSpace(f.Tag)))
+	}
+	if f.FollowUp {
+		where = append(where, "r.follow_up_at IS NOT NULL")
+	}
 	q := `SELECT ` + myReportCols + ` FROM my_reports r LEFT JOIN programs p ON p.id = r.program_id`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
@@ -316,7 +332,54 @@ func (s *Store) myReports(ctx context.Context, f ReportFilter) ([]MyReport, erro
 			}
 		}
 	}
-	return out, prows.Err()
+	if err := prows.Err(); err != nil {
+		return nil, err
+	}
+	// Tags, in a stable order.
+	ids := make([]int64, len(out))
+	for i := range out {
+		ids[i] = out[i].ID
+	}
+	b, _ := json.Marshal(ids)
+	trows, err := s.db.R.QueryContext(ctx, `SELECT report_id, tag FROM my_report_tags
+		WHERE report_id IN (SELECT value FROM json_each(?)) ORDER BY lower(tag), tag`, string(b))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = trows.Close() }()
+	for trows.Next() {
+		var rid int64
+		var tag string
+		if err := trows.Scan(&rid, &tag); err != nil {
+			return nil, err
+		}
+		if i, ok := idx[rid]; ok {
+			out[i].Tags = append(out[i].Tags, tag)
+		}
+	}
+	if err := trows.Err(); err != nil {
+		return nil, err
+	}
+	// Open reminders, earliest due first, so a report can show and sort by
+	// the next one.
+	mrows, err := s.db.R.QueryContext(ctx, `SELECT id, report_id, due_at, note, created_at FROM my_report_reminders
+		WHERE done_at IS NULL AND report_id IN (SELECT value FROM json_each(?)) ORDER BY due_at, id`, string(b))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = mrows.Close() }()
+	for mrows.Next() {
+		var m MyReportReminder
+		var due, created string
+		if err := mrows.Scan(&m.ID, &m.ReportID, &due, &m.Note, &created); err != nil {
+			return nil, err
+		}
+		m.DueAt, m.CreatedAt = parseTS(due), parseTS(created)
+		if i, ok := idx[m.ReportID]; ok {
+			out[i].Reminders = append(out[i].Reminders, m)
+		}
+	}
+	return out, mrows.Err()
 }
 
 // MyReportByID returns one report with its payments.

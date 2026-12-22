@@ -32,6 +32,66 @@
 </section>
 
 <section class="panel">
+  <div class="panel-head"><h2>Overview</h2>{{if .Overview.Gone}}<span class="chip">gone {{num .Overview.Gone}}</span>{{end}}</div>
+  <div class="recon-stats">
+    <span><b>{{num .Overview.Live}}</b> live {{plural .Overview.Live "host" "hosts"}}</span>
+    <span><b>{{num .Overview.Findings}}</b> {{plural .Overview.Findings "subdomain" "subdomains"}}{{if .Overview.FindingsGone}} · {{num .Overview.FindingsGone}} gone{{end}}</span>
+    <span><b>{{num .Overview.New}}</b> new · <b>{{num .Overview.Changed}}</b> changed · <b>{{num .Overview.GoneChanges}}</b> gone changes</span>
+  </div>
+  {{if .Overview.TopTech}}<div class="recon-actions">{{range .Overview.TopTech}}<span class="chip">{{.Tech}} {{num .Count}}</span>{{end}}</div>{{end}}
+  {{if not readOnly}}
+  <form class="recon-search" method="post" action="/programs/{{$p.Platform}}/{{$p.Handle}}/recon/schedule">
+    <label class="check"><input type="checkbox" name="enabled" value="1"{{if or (not .HasSchedule) .Schedule.Enabled}} checked{{end}}> Schedule whole-program rescans</label>
+    <label><span>Every (minutes, at least 15)</span><input type="number" name="interval_minutes" min="15" max="5256000" value="{{if .Schedule.IntervalMinutes}}{{.Schedule.IntervalMinutes}}{{else}}43200{{end}}" class="interval"></label>
+    <button type="submit" class="button secondary small">Save schedule</button>
+    {{if .Schedule.LastQueuedAt}}<span class="muted small">last queued {{ago .Schedule.LastQueuedAt}}</span>{{end}}
+  </form>
+  <form class="recon-search" method="post" action="/programs/{{$p.Platform}}/{{$p.Handle}}/recon/retention">
+    <label><span>Keep runs (0 uses global default)</span><input type="number" name="keep_runs" min="0" max="100000" value="{{.Retention}}" class="interval"></label>
+    <button type="submit" class="button secondary small">Save retention</button>
+  </form>
+  {{end}}
+</section>
+
+{{if .HostStates}}
+<section class="panel">
+  <div class="panel-head"><h2>Probed hosts</h2><span class="muted small">{{num .HostTotal}} live, newest state</span></div>
+  <div class="table-wrap">
+  <table class="fixed recon-probes cards">
+    <thead><tr><th>Host</th><th>Status</th><th>Title</th><th>Tech</th><th>Server</th><th>IP</th><th>Last seen</th></tr></thead>
+    <tbody>{{range .HostStates}}<tr>
+      <td class="mono">{{if .URL}}<a class="link" href="{{.URL}}" target="_blank" rel="noopener">{{.Host}}</a>{{else}}{{.Host}}{{end}}</td>
+      <td>{{if .Status}}<span class="chip">{{.Status}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+      <td title="{{.Title}}">{{if .Title}}{{.Title}}{{else}}<span class="zero">—</span>{{end}}</td>
+      <td>{{if .Tech}}{{.Tech}}{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="mono">{{if .Server}}{{.Server}}{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="mono">{{if .IP}}{{.IP}}{{else}}<span class="zero">—</span>{{end}}</td>
+      <td class="nowrap" title="{{datetime .LastSeenAt}}">{{ago .LastSeenAt}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  </div>
+</section>
+{{end}}
+
+{{if .Changes}}
+<section class="panel">
+  <div class="panel-head"><h2>Recent changes</h2><span class="muted small">{{num .ChangeTotal}} recorded · <a class="link" href="/recon/changes?q={{$p.Handle}}">all changes</a></span></div>
+  <div class="table-wrap">
+  <table class="fixed cards">
+    <thead><tr><th>Change</th><th>Host / finding</th><th>Field</th><th>Detail</th><th>When</th></tr></thead>
+    <tbody>{{range .Changes}}<tr>
+      <td><span class="chip recon-{{.Kind}}">{{.Kind}}</span></td>
+      <td class="mono">{{.Host}}</td>
+      <td>{{.Field}}</td>
+      <td>{{if or .OldValue .NewValue}}<span class="muted">{{.OldValue}}</span> → {{.NewValue}}{{end}}</td>
+      <td class="nowrap" title="{{datetime .DetectedAt}}">{{ago .DetectedAt}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  </div>
+</section>
+{{end}}
+
+<section class="panel">
   <div class="panel-head"><h2>Found subdomains</h2><span class="muted small">across every run, newest sighting first</span></div>
   <form class="recon-search" method="get" role="search">
     <input type="hidden" name="tab" value="subdomains">

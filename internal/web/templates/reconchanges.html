@@ -1,0 +1,37 @@
+{{define "topbar-title"}}{{with .Data}}<nav class="trail" aria-label="Back to"><a href="/recon">Recon</a><span class="sep">/</span><span class="here">Changes</span></nav>{{end}}{{end}}
+
+{{define "content"}}{{with .Data}}
+<section class="panel">
+  <div class="panel-head"><h2>Recon changes</h2><span class="muted small">new, changed and gone findings from finished runs</span></div>
+  <form class="recon-search" method="get" action="/recon/changes" role="search">
+    <label class="search sm"><svg class="i"><use href="#i-search"/></svg>
+      <input type="search" name="q" value="{{.Query}}" placeholder="Filter host or program" aria-label="Filter recon changes" autocomplete="off" spellcheck="false"></label>
+    <label><span class="sr-only">Kind</span><select name="kind">
+      <option value="">All changes</option>
+      {{range .Kinds}}<option value="{{.Key}}"{{if eq $.Data.Kind .Key}} selected{{end}}>{{.Label}}</option>{{end}}
+    </select></label>
+    <label>From <input type="date" name="from" value="{{.From}}"></label>
+    <label>Through <input type="date" name="to" value="{{.To}}"></label>
+    <button type="submit" class="button secondary small">Filter</button>
+    <a class="button secondary small" href="{{.CSVURL}}">Export CSV</a>
+    {{if or .Query .Kind .From .To}}<a class="link small" href="/recon/changes">Clear</a>{{end}}
+  </form>
+  {{if .Changes}}
+  <div class="table-wrap">
+  <table class="fixed flist cards">
+    <thead><tr><th>Program</th><th>Change</th><th>Host / finding</th><th>Detail</th><th>When</th></tr></thead>
+    <tbody>{{range .Changes}}<tr>
+      <td>{{template "pname" (plink .Program)}}</td>
+      <td><span class="chip recon-{{.Kind}}">{{.Kind}}</span></td>
+      <td class="mono">{{.Host}}</td>
+      <td>{{.Field}}{{if or .OldValue .NewValue}}: <span class="muted">{{.OldValue}}</span> → {{.NewValue}}{{end}}</td>
+      <td class="nowrap" title="{{datetime .DetectedAt}}">{{ago .DetectedAt}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  </div>
+  {{template "pager" .Pager}}
+  {{else if .Pager.Beyond}}{{template "past-end" .Pager}}
+  {{else}}<div class="empty-state small">No recon changes match. Changes appear after a program's next finished run.</div>{{end}}
+  <p class="panel-foot"><a class="link" href="/recon">Back to Recon</a> · <a class="link" href="/recon/cleanup">Cleanup preview</a></p>
+</section>
+{{end}}{{end}}

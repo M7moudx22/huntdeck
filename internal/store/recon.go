@@ -533,6 +533,13 @@ func (s *Store) CompleteReconJob(ctx context.Context, id int64, worker, outputPa
 		if status != ReconQueued && status != ReconRunning {
 			return ErrReconNotRunning
 		}
+		var kind string
+		if err := t.tx.QueryRowContext(ctx, `SELECT kind FROM recon_jobs WHERE id = ?`, id).Scan(&kind); err != nil {
+			return fmt.Errorf("read recon job kind: %w", err)
+		}
+		if err := t.RecordReconDiffTx(ctx, id, programID, kind, results, probes); err != nil {
+			return fmt.Errorf("record recon changes: %w", err)
+		}
 		res, err := t.tx.PrepareContext(ctx, `INSERT OR IGNORE INTO recon_results (job_id, subdomain, first_seen_at) VALUES (?, ?, ?)`)
 		if err != nil {
 			return fmt.Errorf("prepare recon result: %w", err)
@@ -542,7 +549,7 @@ func (s *Store) CompleteReconJob(ctx context.Context, id int64, worker, outputPa
 			INSERT INTO recon_findings (program_id, subdomain, first_seen_at, last_seen_at, last_job_id)
 			VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT (program_id, subdomain) DO UPDATE SET
-				last_seen_at = excluded.last_seen_at, last_job_id = excluded.last_job_id`)
+				last_seen_at = excluded.last_seen_at, last_job_id = excluded.last_job_id, gone_at = NULL`)
 		if err != nil {
 			return fmt.Errorf("prepare recon finding: %w", err)
 		}

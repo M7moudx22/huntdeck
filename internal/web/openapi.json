@@ -3473,6 +3473,22 @@
             "example": "xss"
           },
           {
+            "name": "tag", "in": "query", "description": "Local report tags, comma-separated alternatives.",
+            "schema": {"type": "string"}
+          },
+          {
+            "name": "followup", "in": "query", "description": "Follow-up filters: set, overdue, none (comma-separated alternatives).",
+            "schema": {"type": "string"}
+          },
+          {
+            "name": "reminder", "in": "query", "description": "Open reminder filters: open, due, none (comma-separated alternatives).",
+            "schema": {"type": "string"}
+          },
+          {
+            "name": "rev", "in": "query", "description": "Set to 1 to reverse report ordering.",
+            "schema": {"type": "string", "enum": ["1"]}
+          },
+          {
             "name": "sort",
             "in": "query",
             "description": "Order.",
@@ -3484,7 +3500,10 @@
                 "bounty",
                 "severity",
                 "program",
-                "state"
+                "state",
+                "tag",
+                "followup",
+                "reminder"
               ],
               "default": "activity"
             }
@@ -4480,6 +4499,745 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/recon/changes": {
+      "get": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "listReconChanges",
+        "summary": "List reconnaissance changes",
+        "description": "New, changed and gone subdomains and probed hosts recorded by finished runs, newest first, optionally filtered by program, kind, text or time. Only the user's own copy has recon data.",
+        "parameters": [
+          {
+            "name": "program",
+            "in": "query",
+            "description": "Only this program's changes, as platform/handle.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only changes of this kind.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "new",
+                "changed",
+                "gone"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Only changes whose host or program name/handle contain this text (case-insensitive).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only changes detected since this time (duration such as 24h, or RFC 3339).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Changes per page (1-1000, default 100).",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Skip this many changes.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of changes and the total matching.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconChangeList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad filter.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such program.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/schemas/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/recon/schedules": {
+      "get": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "listReconSchedules",
+        "summary": "List per-program recon schedules",
+        "description": "Every saved automatic whole-program rescan schedule, by program name, with whether each is due.",
+        "responses": {
+          "200": {
+            "description": "Saved schedules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconScheduleList"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/schemas/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/recon/programs/{platform}/{handle}": {
+      "get": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "getReconProgram",
+        "summary": "Get a program's recon metadata",
+        "description": "A program's recon overview, live probed hosts, recent changes, retention override and rescan schedule. Only the user's own copy has recon data.",
+        "parameters": [
+          {
+            "name": "platform",
+            "in": "path",
+            "required": true,
+            "description": "The program's platform.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "handle",
+            "in": "path",
+            "required": true,
+            "description": "The program's handle on its platform.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The program's recon metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconProgram"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such program.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/schemas/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/recon/programs/{platform}/{handle}/schedule": {
+      "post": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "saveReconSchedule",
+        "summary": "Save a program's recon schedule",
+        "description": "Saves a program's automatic whole-program rescan schedule; enabled and interval_minutes are optional and keep the current value when left out. Interval is 15 minutes to 10 years.",
+        "parameters": [
+          {
+            "name": "platform",
+            "in": "path",
+            "required": true,
+            "description": "The program's platform.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "handle",
+            "in": "path",
+            "required": true,
+            "description": "The program's handle on its platform.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "example": {
+          "enabled": true,
+          "interval_minutes": 43200
+        },
+        "responses": {
+          "200": {
+            "description": "The saved schedule.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconSchedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad interval or body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such program.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/schemas/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/recon/programs/{platform}/{handle}/retention": {
+      "post": {
+        "tags": [
+          "Recon"
+        ],
+        "operationId": "saveReconRetention",
+        "summary": "Save a program's recon retention",
+        "description": "Saves how many finished runs to keep for a program; 0 uses the global default.",
+        "parameters": [
+          {
+            "name": "platform",
+            "in": "path",
+            "required": true,
+            "description": "The program's platform.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "handle",
+            "in": "path",
+            "required": true,
+            "description": "The program's handle on its platform.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "example": {
+          "keep_runs": 20
+        },
+        "responses": {
+          "200": {
+            "description": "The saved retention and its effective value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconRetention"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad keep_runs or body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This is a read-only copy of HuntDeck.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such program.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/schemas/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics": {
+      "get": {
+        "tags": [
+          "HuntDeck"
+        ],
+        "operationId": "diagnostics",
+        "summary": "Diagnostics",
+        "description": "Read-only counts and sizes of what HuntDeck holds, plus its version and database schema version. Never includes credentials, settings values, program names or report contents.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Diagnostics"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/views": {
+      "get": {
+        "tags": [
+          "HuntDeck"
+        ],
+        "operationId": "savedViews",
+        "summary": "Saved views",
+        "description": "Server-side saved views, optionally only one page (page=/programs).",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Only this page path.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "/programs"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedViewList"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "HuntDeck"
+        ],
+        "operationId": "saveView",
+        "summary": "Save a view",
+        "description": "Add or replace a server-side view for a page by name. Form fields: name, page (e.g. /programs), query (the page address query, without ?).",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "page": {
+                    "type": "string"
+                  },
+                  "query": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "page"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/views/{id}/delete": {
+      "post": {
+        "tags": [
+          "HuntDeck"
+        ],
+        "operationId": "deleteView",
+        "summary": "Delete a view",
+        "description": "Delete one server-side saved view by ID.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The saved view ID.",
+            "schema": {
+              "type": "integer"
+            },
+            "example": 1
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OK"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/portability/export": {
+      "get": {
+        "tags": [
+          "HuntDeck"
+        ],
+        "operationId": "portableExport",
+        "summary": "Export portable metadata",
+        "description": "Returns the portable JSON document: saved views, tags, report workflow, mail flags/addresses and notification presets. Never includes credentials, sessions, webhook URLs, report bodies or platform data.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortableData"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/portability/import": {
+      "post": {
+        "tags": [
+          "HuntDeck"
+        ],
+        "operationId": "portableImport",
+        "summary": "Import portable metadata",
+        "description": "Merges a HuntDeck portable JSON export into what is stored, keeping existing entries and skipping unknown programs or reports. Responds with counts added.",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PortableData"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortableImportResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/v1/search": {
+      "get": {
+        "tags": [
+          "HuntDeck"
+        ],
+        "operationId": "searchAll",
+        "summary": "Universal search",
+        "description": "Quick search across programs, your reports, HuntMail subjects/senders, pages and the scope check. Returns at most eight hits and a link to the full results page. Never returns mail bodies, scope text or secrets.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "What to search for (a program, report title, mail subject, host or URL).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "acme"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Search"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sources": {
+      "get": {
+        "tags": [
+          "HuntDeck"
+        ],
+        "operationId": "customSources",
+        "summary": "Custom sources",
+        "description": "Configured custom sources (from HUNTDECK_SOURCES) with recent test results. Source locations and any credentials they contain are never shown.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomSourceList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sources/{name}/test": {
+      "post": {
+        "tags": [
+          "HuntDeck"
+        ],
+        "operationId": "customSourceTest",
+        "summary": "Test a custom source",
+        "description": "Reads one configured custom source document with a bounded timeout, validates its programs and records the result in its check history. Never returns the source location.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Configured source name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "acme-source"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read succeeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomSourceCheck"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Read failed (recorded in history)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomSourceCheck"
                 }
               }
             }

@@ -4,6 +4,16 @@
 {{define "program-scope"}}{{with .Data}}{{$p := .P}}{{$s := .Scope}}
 <div class="ov frozen">
   <section class="panel scope-panel" id="scope">
+    {{if not readOnly}}<details class="panel-body">
+      <summary class="button secondary small">Add custom asset</summary>
+      <form method="post" action="/programs/{{$p.Platform}}/{{$p.Handle}}/scope/add">
+        <p class="muted small">Local only: platform syncs keep this asset. Adding it does not grant permission to test it; verify authorization first.</p>
+        <p><label>Asset <input name="identifier" required maxlength="500" placeholder="*.example.com"></label>
+        <label>Scope <select name="side"><option value="in">In scope</option><option value="out">Out of scope</option></select></label></p>
+        <p><label>Notes <textarea name="instruction" maxlength="8000" rows="2"></textarea></label></p>
+        <button type="submit" class="button secondary small">Add asset</button>
+      </form>
+    </details>{{end}}
     <div class="scope-bar">
       <nav class="seg" aria-label="Which entries">{{range $s.Segments}}<a{{if .On}} class="on" aria-current="true"{{end}} href="{{.URL}}">{{.Label}} <em>{{num .Count}}</em></a>{{end}}</nav>
       <form class="scope-search" method="get" role="search">
@@ -26,7 +36,7 @@
       {{range $s.Rows}}
         <tr>
           <td class="asset">{{template "asset" .Identifier}}{{if newEntry . $p}} <span class="chip new" title="Added {{with .AddedAt}}{{datetime .}}{{else}}{{datetime .FirstSeenAt}}{{end}}">new</span>{{end}}{{if .Credentials}} <span class="chip creds" title="Test credentials available from the platform for this asset">creds</span>{{end}}{{if and .InScope (not readOnly) (or (eq .AssetType "wildcard") (eq .AssetType "domain") (eq .AssetType "url"))}}<form class="recon-inline" method="post" action="/recon/start"><input type="hidden" name="program" value="{{$p.Platform}}/{{$p.Handle}}"><input type="hidden" name="target" value="{{.Identifier}}"><input type="hidden" name="asset_type" value="{{.AssetType}}"><input type="hidden" name="kind" value="{{.AssetType}}"><input type="hidden" name="next" value="{{$s.Next}}"><button type="submit" class="icon-btn" title="Run recon for this target on the worker in your machine (subfinder for wildcards and root domains, httpx for probes)"><svg class="i"><use href="#i-search"/></svg></button></form>{{end}}{{with expandsTo .}}<div class="expands" title="{{.Title}}"><span class="muted">covers</span> {{.Text}}</div>{{end}}</td>
-          <td><span class="chip" title="{{.PlatformAssetType}}">{{.AssetType}}</span></td>
+          <td><span class="chip" title="{{.PlatformAssetType}}">{{.AssetType}}</span>{{if .Manual}} <span class="chip" title="Added locally; not platform scope">custom</span>{{end}}</td>
           {{if $s.Bounty}}<td class="sc-bounty">{{if .BountyEligible}}<span class="chip yes">bounty</span>{{else}}<span class="zero" title="Not bounty-eligible">no bounty</span>{{end}}</td>{{end}}
           {{if $s.Severity}}<td class="sc-sev">{{with .MaxSeverity}}{{if ne . "none"}}<span class="sev {{.}}">{{.}}</span>{{else}}<span class="zero" title="No maximum severity">—</span>{{end}}{{else}}<span class="zero" title="No maximum severity given">—</span>{{end}}</td>{{end}}
           <td class="sc-added nowrap">{{if eq $s.Show "removed"}}{{with .RemovedAt}}<span class="when" title="{{datetime .}}">{{date .}}</span>{{end}}{{else}}{{$byPlatform := .AddedByPlatform}}{{$bound := .AddedBound}}{{with .AddedAt}}<span class="when{{if and (recent .) (not $bound)}} fresh{{end}}" title="{{if $byPlatform}}Added to the program {{datetime .}}{{template "age-ago" .}}{{else if $bound}}In scope by {{datetime .}}{{template "age-ago" .}}, where the platform's history starts{{else}}Added {{datetime .}}{{template "age-ago" .}} (from the platform's scope history, or when HuntDeck saw it appear){{end}}">{{if $bound}}≤ {{end}}{{date .}}</span>{{else}}<span class="zero" title="Already in scope when HuntDeck started tracking; the platform doesn't date its assets">—</span>{{end}}{{end}}</td>

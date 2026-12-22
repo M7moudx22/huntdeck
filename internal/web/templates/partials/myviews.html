@@ -2,7 +2,7 @@
    to load, rename or delete them, kept in this browser. Hidden until the
    script, which keeps them, shows it. */}}
 {{define "myviews"}}<div class="myviews" data-views="{{.Page}}" data-view-keys="{{.Keys}}"{{with .Cols}} data-view-cols="{{.}}"{{end}} hidden>
-  <button type="button" class="button secondary small" data-view-save title="Save these filters, sort and columns under a name, in this browser"><svg class="i"><use href="#i-plus"/></svg><span class="label">Save view</span></button>
+  <button type="button" class="button secondary small" data-view-save title="Save these filters, sort and columns under a name, on the server and in this browser"><svg class="i"><use href="#i-plus"/></svg><span class="label">Save view</span></button>
   <details class="tb-menu" data-menu>
     <summary class="button secondary small" data-view-menu title="Your saved views of this page (v)"><svg class="i"><use href="#i-star"/></svg><span class="label">My views</span> <b class="vcount" data-view-count></b><svg class="i chev-d"><use href="#i-chev"/></svg></summary>
     <div class="menu views-menu">
@@ -12,7 +12,7 @@
         <button type="button" data-view-import title="Add views from an exported file: a view replaces one of the same name only if it's newer"><svg class="i"><use href="#i-plus"/></svg>Import views</button>
         <input type="file" accept="application/json,.json" data-view-file hidden>
       </div>
-      <p class="menu-note">Kept in this browser only.</p>
+      <p class="menu-note">Saved on this server and in this browser. <a href="/views">Manage all saved views</a> · <a href="/settings/portability">Export or import</a></p>
     </div>
   </details>
 </div>{{end}}

@@ -33,7 +33,21 @@
     <a class="button secondary small" id="probe-response-open" href="#" target="_blank" rel="noopener" title="Open this response in a new tab"><svg class="i"><use href="#i-external"/></svg><span class="label">Open</span></a>
     <form method="dialog"><button class="button secondary small">Close</button></form>
   </div>
+  <div class="probe-response-tools" role="search">
+    <label class="search sm probe-response-find">
+      <svg class="i"><use href="#i-search"/></svg>
+      <input type="search" id="probe-response-find" placeholder="Find in response" aria-label="Find in response" autocomplete="off" spellcheck="false">
+    </label>
+    <span class="probe-response-find-count" id="probe-response-find-count" aria-live="polite"></span>
+    <button type="button" class="button secondary small" id="probe-response-find-prev" aria-label="Previous match" title="Previous match (Shift+Enter)">↑</button>
+    <button type="button" class="button secondary small" id="probe-response-find-next" aria-label="Next match" title="Next match (Enter)">↓</button>
+    <label class="check probe-response-wrap"><input type="checkbox" id="probe-response-wrap"> Wrap lines</label>
+    <button type="button" class="button secondary small" id="probe-response-copy-url" data-copy-text="" title="Copy a link to this stored response"><svg class="i"><use href="#i-link"/></svg><span class="label">Copy URL</span></button>
+    <label class="probe-response-jump"><span class="sr-only">Jump to response</span>
+      <select id="probe-response-jump" aria-label="Jump to response"></select>
+    </label>
+  </div>
   <pre class="mono" id="probe-response-body"></pre>
-  <p class="probe-response-note" id="probe-response-note">Use ← and → for the HTTP responses on this page · Esc to close</p>
+  <p class="probe-response-note" id="probe-response-note">Use ← and → for the HTTP responses on this page · Enter finds the next match · W wraps · Esc to close</p>
 </dialog>
 {{end}}

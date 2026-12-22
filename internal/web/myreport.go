@@ -31,8 +31,9 @@ type reportEventView struct {
 
 type reportView struct {
 	reportRow
-	Steps  []reportStep
-	Events []reportEventView
+	Steps    []reportStep
+	Events   []reportEventView
+	Workflow reportWorkflowView
 	// Snoozed is the date the report sleeps until, when it does.
 	Snoozed *time.Time
 }
@@ -102,6 +103,22 @@ func (s *server) myReport(w http.ResponseWriter, r *http.Request) {
 	if rep.SnoozedUntil != nil && rep.SnoozedUntil.After(now) {
 		v.Snoozed = rep.SnoozedUntil
 	}
+	notes, err := s.Store.MyReportNotes(r.Context(), id)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	rems, err := s.Store.MyReportReminders(r.Context(), id)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	wf := reportWorkflowView{Notes: notes, Reminders: rems, Effort: rep.EffortMinutes, TagsText: strings.Join(rep.Tags, ", "),
+		Now: now}
+	if rep.FollowUpAt != nil {
+		wf.FollowUp = rep.FollowUpAt.In(s.shownZone()).Format(time.DateOnly)
+	}
+	v.Workflow = wf
 	after := func(t *time.Time) string {
 		if t == nil || t.Before(rep.SubmittedAt) {
 			return ""

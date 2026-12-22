@@ -47,6 +47,19 @@ func (discordStyle) link(text, href string) string {
 	return "[" + text + "](" + strings.NewReplacer("(", "%28", ")", "%29", " ", "%20").Replace(href) + ")"
 }
 
+// plainStyle is ntfy's plain text: readable without markup.
+type plainStyle struct{}
+
+func (plainStyle) esc(s string) string  { return s }
+func (plainStyle) bold(s string) string { return s }
+func (plainStyle) code(s string) string { return s }
+func (plainStyle) link(text, href string) string {
+	if href == "" {
+		return text
+	}
+	return text + " (" + href + ")"
+}
+
 type telegramStyle struct{}
 
 func (telegramStyle) esc(s string) string  { return html.EscapeString(s) }
@@ -67,7 +80,9 @@ var emoji = map[string]string{
 	EventInvite: "🔒", EventLaunch: "🚀", EventScopeAdded: "🎯", EventScopeRemoved: "➖", EventScopeOut: "🚫",
 	EventScopeChanged: "✏️", EventReopened: "▶️", EventPaused: "⏸️", EventRemoved: "🗑️", EventBountyRaised: "💰",
 	EventRewardsChanged: "💱", EventPolicyChanged: "📝", EventAnnouncement: "📣", EventPlatformProblem: "⚠️", EventPlatformRecovered: "✅", EventTest: "🔔",
-	EventReportBounty: "💵", EventReportState: "📄", EventReportWaiting: "💬", EventReportSeverity: "🎚️", EventReportNew: "📨",
+	EventReportBounty: "💵", EventReportState: "📄", EventReportWaiting: "💬", EventReportSeverity: "🎚️", EventReportNew: "📨", EventReportReminder: "⏰",
+	EventMailNew:  "📬",
+	EventReconNew: "🌐", EventReconChanged: "🔄", EventReconGone: "🫥",
 }
 
 // parts renders a message's events as one or more messages under limit.
@@ -171,6 +186,23 @@ func (r renderer) event(e Event) string {
 		}
 		return strings.Join(lines, "\n")
 	}
+	if m := e.Mail; m != nil {
+		lines = append(lines, st.esc(m.Sender)+" · "+st.esc(truncate(m.Subject, 200)))
+		if m.Code != "" {
+			lines = append(lines, "Code: "+st.code(m.Code))
+		}
+		if m.ActionKind != "" {
+			line := st.esc(m.ActionKind + " link")
+			if m.ActionURL != "" {
+				line += " · " + st.link(st.esc("open"), m.ActionURL)
+			}
+			lines = append(lines, line)
+		}
+		if r.base != "" {
+			lines = append(lines, st.link(st.esc("Open in HuntDeck"), r.base+"/email/"+url.PathEscape(m.ID)))
+		}
+		return strings.Join(lines, "\n")
+	}
 	if p := e.Program; p != nil {
 		about := []string{st.link(st.bold(st.esc(p.Name)), r.programURL(p))}
 		for _, a := range c.About {
@@ -248,6 +280,17 @@ func (e Event) Card() Card {
 			c.Detail += " · " + e.Detail
 		}
 	}
+	if m := e.Mail; m != nil {
+		c.Platform = "HuntMail"
+		c.About = nil
+		c.Detail = m.Sender + " · " + truncate(m.Subject, 200)
+		if m.Code != "" {
+			c.Detail += " · code " + m.Code
+		}
+		if m.ActionKind != "" {
+			c.Detail += " · " + m.ActionKind + " link"
+		}
+	}
 	for i, a := range e.Assets {
 		if i == assetsShown {
 			break
@@ -307,6 +350,15 @@ func title(e Event) string {
 		return "Severity changed"
 	case EventReportNew:
 		return "New report found"
+	case EventReportReminder:
+		return "Follow-up due"
+	case EventMailNew:
+		if e.Mail != nil && e.Mail.Code != "" {
+			return "New mail with a code"
+		}
+		return "New mail"
+	case EventReconNew, EventReconChanged, EventReconGone:
+		return reconTitle(e.Kind, n)
 	}
 	return e.Kind
 }
@@ -359,6 +411,11 @@ func webhookBody(kind string, events []Event, at time.Time, base string) ([]byte
 			rep := *e.Report
 			rep.HuntDeckURL = renderer{base: base}.reportURL(&rep)
 			e.Report = &rep
+		}
+		if e.Mail != nil && base != "" {
+			m := *e.Mail
+			m.HuntDeckURL = base + "/email/" + url.PathEscape(m.ID)
+			e.Mail = &m
 		}
 		out[i] = e
 	}

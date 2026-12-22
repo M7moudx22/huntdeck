@@ -26,13 +26,13 @@ stay browsable.
 | `HUNTDECK_LISTEN` | `0.0.0.0:8080` | HTTP listen address inside the container |
 | `HUNTDECK_DATA_DIR` | `/data` | Database and backups |
 | `HUNTDECK_RECON_FILES` | — | Where the subfinder worker's output directory is mounted (the compose file mounts it read-only at `/recon`), so a run's page can show the screenshots and stored responses httpx saved; unset: the probe's fields show, its files don't |
-| `HUNTDECK_RECON_RESCAN` | `720h` | While a worker is checking in, queue a fresh whole-program reconnaissance run for every program you have scanned before whose last run is older than this (one month / 30 days by default); `0` queues runs only by hand. A program never scanned, or one you ignored, is left alone, so this doesn't start thousands of scans. The worker still does all the work, so this adds no outbound traffic from HuntDeck |
-| `HUNTDECK_KEEP_RUNS` | `2` | How many runs of each program to keep in HuntDeck (the jobs list and the Subdomains tab) and, with the worker reading the same variable in its own environment, as files on its disk: the latest and the previous run; `0` keeps every run |
+| `HUNTDECK_RECON_RESCAN` | `720h` | While a worker is checking in, queue a fresh whole-program reconnaissance run for every program you have scanned before whose last run is older than this (one month / 30 days by default); `0` queues runs only by hand. A program never scanned, or one you ignored, is left alone, so this doesn't start thousands of scans. A program's Subdomains tab can set its own rescan interval (15 minutes to 10 years, default 43200 minutes). The worker still does all the work, so this adds no outbound traffic from HuntDeck |
+| `HUNTDECK_KEEP_RUNS` | `2` | How many runs of each program to keep in HuntDeck (the jobs list and the Subdomains tab) and, with the worker reading the same variable in its own environment, as files on its disk: the latest and the previous run; `0` keeps every run. A program can override this with its own `keep_runs` (0 uses the global setting), and `/recon/cleanup` previews retention before pruning |
 | `HUNTDECK_ALLOWED_HOSTS` | — | Extra hostnames you open HuntDeck by, comma-separated (IPs and `localhost` always work) |
 | `HUNTDECK_EXCHANGE_RATES` | `true` | Show earnings paid in other currencies in US dollars, each payment at its award day's rate: HuntDeck reads the European Central Bank's reference rates (`www.ecb.europa.eu`, no account or key) only when you have such earnings, about once a day, plus once the history back to 1999 if a payment is older than 90 days. `false` reads nothing and keeps each currency's total apart |
 | `HUNTDECK_SEED_URL` | the public starter seed | Where a new install downloads its starter seed on its first start, once, into an empty database (see [seeds](seeds.md)); `off` to start empty. An https URL, with its SHA-256 at the same URL plus `.sha256` |
 | `HUNTDECK_SOURCES` | — | Platforms HuntDeck has no client for, as custom sources: `name=location` pairs separated by spaces, each location an absolute file path or an http(s) address of a JSON document your own script writes (see [custom sources](custom-sources.md)). Polled like a platform under that name; refused on a read-only copy |
-| `HUNTDECK_SOURCES_INTERVAL` | `1h` | How often each custom source is read in full; new programs every quarter of that |
+| `HUNTDECK_SOURCES_INTERVAL` | `1h` | How often each custom source is read in full; new programs every quarter of that. Validate documents without polling on `/sources`, `POST /api/v1/sources/{name}/test`, or `huntdeck sources test` |
 | `HUNTDECK_TIMEZONE` | `America/New_York` | Time zone the UI and CLI show dates and times in (an IANA name such as `Australia/Brisbane` or `UTC`), until you pick one in Settings |
 | `HUNTDECK_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `HUNTDECK_LOG_FORMAT` | `text` | `text` or `json` |
@@ -144,3 +144,11 @@ If a platform suddenly reports most of your programs gone, or a program's
 scope as empty, HuntDeck assumes a platform glitch and removes nothing; the
 poll shows as partial with the reason. If it's real, run
 `huntdeck poll --platform <name> --force-removals`.
+
+For a health snapshot without changing anything, run `huntdeck doctor`
+(or `--json`); it reports version, database path/size, schema version, data
+directory writability, configured platform and custom-source names, stored
+counts and recon workers, and exits non-zero if the data directory isn't
+writable. The `/diagnostics` page and `/api/v1/diagnostics` show the same
+counts, and `/metrics` exposes them as Prometheus gauges. A read-only copy
+omits worker details and private/user-data routes.

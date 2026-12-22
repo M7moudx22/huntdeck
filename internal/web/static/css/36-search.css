@@ -1,0 +1,29 @@
+/* Universal search page and Ctrl/⌘-K palette. */
+.skip-link { position: absolute; left: -9999px; top: 0; z-index: 100; padding: 8px 12px; border-radius: 0 0 6px 0; background: var(--accent); color: #fff; }
+.skip-link:focus { left: 0; }
+main.content:focus { outline: none; }
+.search-results th:first-child { width: 100px; }
+.palette { padding: 0; border: 1px solid var(--border-2); border-radius: 12px; background: var(--surface); color: var(--text); width: min(680px, 92vw); max-height: 80vh; margin-top: 10vh; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
+.palette::backdrop { background: rgba(0,0,0,.45); }
+.palette-box { display: flex; flex-direction: column; max-height: 80vh; }
+.palette-input { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.palette-input input { flex: 1; height: 34px; border: 0; background: none; box-shadow: none; font-size: 15px; }
+.palette-input .i { width: 16px; height: 16px; color: var(--muted); }
+.palette-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; min-height: 60px; }
+.palette-list li { border-radius: 8px; }
+.palette-list li.on, .palette-list li:hover { background: var(--accent-weak); }
+.palette-list a { display: flex; align-items: baseline; gap: 8px; padding: 7px 9px; color: inherit; text-decoration: none; }
+.palette-list .pk { flex: 0 0 auto; padding: 1px 6px; border-radius: 5px; background: var(--surface-2); color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .03em; }
+.palette-list .pt { font-weight: 600; }
+.palette-list .ps { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-status, .palette-foot { margin: 0; padding: 7px 14px; }
+.palette-foot { border-top: 1px solid var(--border); }
+.palette kbd { margin-right: 2px; }
+.tb-palette { display: inline-flex; align-items: center; gap: 5px; }
+.tb-palette kbd { font-size: 10.5px; }
+.diagbar { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.diagbar .bar { flex: 1; height: 8px; border: 0; border-radius: 4px; background: var(--surface-2); overflow: hidden; appearance: none; }
+.diagbar .bar::-webkit-progress-bar { background: var(--surface-2); border-radius: 4px; }
+.diagbar .bar::-webkit-progress-value { background: var(--accent); border-radius: 4px; }
+.diagbar .bar::-moz-progress-bar { background: var(--accent); border-radius: 4px; }
+@media (max-width: 700px) { .tb-palette .label { display: none; } .tb-palette kbd { display: none; } }

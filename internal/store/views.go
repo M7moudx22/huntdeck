@@ -74,6 +74,7 @@ type EntryView struct {
 	Key               string // the platform's ID for the entry, if it has one
 	Credentials       bool   // the platform hands out test credentials for it
 	InScope           bool
+	Manual            bool // local addition, not platform scope
 	AssetType         string
 	PlatformAssetType string
 	Identifier        string
@@ -137,7 +138,7 @@ func (s *Store) Program(ctx context.Context, platformName, handle string) (*Prog
 	rows, err := s.db.R.QueryContext(ctx, `
 		SELECT e.id, e.entry_key, e.in_scope, e.asset_type, e.platform_asset_type, e.identifier, e.bounty_eligible, e.max_severity,
 			e.instruction, e.first_seen_at, e.removed_at, e.added_at, e.platform_created_at IS NOT NULL, e.added_bound,
-			e.cvss_confidentiality, e.cvss_integrity, e.cvss_availability, t.kind, t.value, t.host, t.apex
+			e.cvss_confidentiality, e.cvss_integrity, e.cvss_availability, t.kind, t.value, t.host, t.apex, e.manual
 		FROM scope_entries e LEFT JOIN scope_targets t ON t.scope_entry_id = e.id
 		WHERE e.program_id = ?
 		ORDER BY e.removed_at IS NOT NULL, e.in_scope DESC, e.bounty_eligible DESC, lower(e.identifier), e.id, t.id`, d.ID)
@@ -151,7 +152,7 @@ func (s *Store) Program(ctx context.Context, platformName, handle string) (*Prog
 		var rem, added, kind, value, host, apex sql.NullString
 		if err := rows.Scan(&e.ID, &e.Key, &e.InScope, &e.AssetType, &e.PlatformAssetType, &e.Identifier, &e.BountyEligible,
 			&e.MaxSeverity, &e.Instruction, &first, &rem, &added, &e.AddedByPlatform, &e.AddedBound,
-			&e.CVSS.Confidentiality, &e.CVSS.Integrity, &e.CVSS.Availability, &kind, &value, &host, &apex); err != nil {
+			&e.CVSS.Confidentiality, &e.CVSS.Integrity, &e.CVSS.Availability, &kind, &value, &host, &apex, &e.Manual); err != nil {
 			return nil, err
 		}
 		if n := len(d.Entries); n == 0 || d.Entries[n-1].ID != e.ID {

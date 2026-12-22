@@ -103,6 +103,28 @@ type Source struct {
 	scope map[string][]platform.ScopeEntry // by handle, from the last listing
 }
 
+var (
+	safeAddressRE = regexp.MustCompile(`(?:https?|file)://\S+`)
+	// Absolute paths only when they start a token, so prose like "and/or"
+	// or "HTTP/2" isn't touched.
+	safePathRE = regexp.MustCompile(`(^|[\s(\["'])(?:[A-Za-z]:\\[^\s:]+|/[^\s:]+)`)
+)
+
+// SafeError returns an error's reason without its source location: URLs
+// and absolute paths are replaced, so a test result can be stored or shown
+// without exposing where a source lives or any credentials in its address.
+func SafeError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := safeAddressRE.ReplaceAllString(err.Error(), "[address]")
+	msg = safePathRE.ReplaceAllString(msg, "${1}[path]")
+	if len(msg) > 500 {
+		msg = msg[:500]
+	}
+	return msg
+}
+
 // New returns a Source.
 func New(o Options) (*Source, error) {
 	if o.Name == "" || o.Location == "" {

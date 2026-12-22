@@ -193,7 +193,9 @@ func (s *Syncer) syncOneScope(ctx context.Context, p platform.Platform, runID, p
 		}
 		byKey := make(map[string]store.EntryRow, len(stored))
 		for _, r := range stored {
-			byKey[r.Key] = r
+			if !r.Manual {
+				byKey[r.Key] = r
+			}
 		}
 
 		record := func(c store.Change) error {
@@ -253,7 +255,7 @@ func (s *Syncer) syncOneScope(ctx context.Context, p platform.Platform, runID, p
 			}
 		}
 		for _, old := range stored {
-			if old.Removed || present[old.Key] {
+			if old.Manual || old.Removed || present[old.Key] {
 				continue
 			}
 			if err := tx.MarkEntryRemoved(ctx, old.ID); err != nil {
@@ -296,7 +298,7 @@ func slashTwins(stored []store.EntryRow, keyed []keyedEntry) map[string]store.En
 	}
 	out := map[string]store.EntryRow{}
 	for _, r := range stored {
-		if !r.Removed && !listed[r.Key] && strings.HasPrefix(r.Key, hashKeyPrefix) {
+		if !r.Manual && !r.Removed && !listed[r.Key] && strings.HasPrefix(r.Key, hashKeyPrefix) {
 			out[twinKey(keyedEntry{key: r.Key, entry: r.Entry})] = r
 		}
 	}
@@ -315,7 +317,7 @@ func twinKey(k keyedEntry) string {
 func liveEntries(rows []store.EntryRow) int {
 	n := 0
 	for _, r := range rows {
-		if !r.Removed {
+		if !r.Manual && !r.Removed {
 			n++
 		}
 	}

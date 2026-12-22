@@ -264,3 +264,18 @@ dialog.probe-response::backdrop { background: rgb(0 0 0 / 0.45); }
   .term-time { width: 56px; font-size: 10.5px; }
   .term-source { width: 62px; font-size: 9.5px; }
 }
+
+/* Stored-response dialog tools: find in the response, wrap long lines,
+   copy a link to the host's stored response and jump between hosts. */
+.probe-response-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 14px;
+  border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.probe-response-find { flex: 1 1 180px; min-width: 140px; margin: 0; }
+.probe-response-find-count { color: var(--muted); font-size: 12px; min-width: 54px; font-variant-numeric: tabular-nums; }
+.probe-response-tools .button { display: inline-flex; align-items: center; gap: 5px; }
+.probe-response-tools .button .i { width: 13px; height: 13px; }
+.probe-response-wrap { margin: 0; white-space: nowrap; font-size: 12px; }
+.probe-response-jump { margin: 0 0 0 auto; max-width: 220px; }
+.probe-response-jump select { max-width: 220px; font-size: 12px; }
+.probe-response pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.probe-response pre mark { background: color-mix(in srgb, var(--warn) 55%, transparent); color: inherit; border-radius: 2px; }
+.probe-response pre mark.current { background: var(--accent); color: #fff; }

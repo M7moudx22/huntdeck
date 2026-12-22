@@ -530,6 +530,13 @@
     const dlgCopy = document.getElementById("probe-response-copy");
     const dlgDownload = document.getElementById("probe-response-download");
     const dlgOpen = document.getElementById("probe-response-open");
+    const dlgFind = document.getElementById("probe-response-find");
+    const dlgFindCount = document.getElementById("probe-response-find-count");
+    const dlgFindPrev = document.getElementById("probe-response-find-prev");
+    const dlgFindNext = document.getElementById("probe-response-find-next");
+    const dlgWrap = document.getElementById("probe-response-wrap");
+    const dlgCopyURL = document.getElementById("probe-response-copy-url");
+    const dlgJump = document.getElementById("probe-response-jump");
     const slides = document.getElementById("probe-slides");
     const slidesImg = document.getElementById("probe-slides-img");
     const slidesTitle = document.getElementById("probe-slides-title");
@@ -560,6 +567,13 @@
     let responses = [];
     let responseAt = 0;
     let responseSeq = 0;
+    let responseText = "";
+    let findMarks = [];
+    let findAt = -1;
+    let wrapOn = false;
+    try {
+      wrapOn = localStorage.getItem("huntdeck.responseWrap") === "1";
+    } catch {}
     let zoom = 1;
     const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6];
 
@@ -791,6 +805,73 @@
       });
     }
 
+    // renderResponse paints the loaded response, wrapping the current find
+    // matches in <mark> without interpreting the response as HTML.
+    function renderResponse() {
+      if (!dlgBody) return;
+      const needle = dlgFind ? dlgFind.value : "";
+      findMarks = [];
+      findAt = -1;
+      dlgBody.replaceChildren();
+      if (!needle) {
+        dlgBody.textContent = responseText;
+        if (dlgFindCount) dlgFindCount.textContent = "";
+        return;
+      }
+      const lower = responseText.toLowerCase();
+      const want = needle.toLowerCase();
+      let from = 0;
+      let last = 0;
+      while (want && from <= lower.length) {
+        const at = lower.indexOf(want, from);
+        if (at < 0) break;
+        if (at > last) dlgBody.append(document.createTextNode(responseText.slice(last, at)));
+        const mark = document.createElement("mark");
+        mark.textContent = responseText.slice(at, at + want.length);
+        dlgBody.append(mark);
+        findMarks.push(mark);
+        last = at + want.length;
+        from = last;
+      }
+      if (last < responseText.length) dlgBody.append(document.createTextNode(responseText.slice(last)));
+      if (dlgFindCount) dlgFindCount.textContent = findMarks.length ? "0 / " + findMarks.length : "No matches";
+      if (findMarks.length) {
+        findAt = -1;
+        stepFind(1);
+      }
+    }
+
+    function stepFind(dir) {
+      if (!findMarks.length) return;
+      if (findAt >= 0 && findMarks[findAt]) findMarks[findAt].classList.remove("current");
+      findAt = (findAt + dir + findMarks.length) % findMarks.length;
+      const mark = findMarks[findAt];
+      mark.classList.add("current");
+      mark.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (dlgFindCount) dlgFindCount.textContent = findAt + 1 + " / " + findMarks.length;
+    }
+
+    function applyWrap() {
+      if (!dlgBody || !dlgWrap) return;
+      dlgBody.classList.toggle("wrap", wrapOn);
+      dlgWrap.checked = wrapOn;
+      try {
+        localStorage.setItem("huntdeck.responseWrap", wrapOn ? "1" : "0");
+      } catch {}
+    }
+
+    function fillJump() {
+      if (!dlgJump) return;
+      dlgJump.replaceChildren();
+      responses.forEach((item, i) => {
+        const opt = document.createElement("option");
+        opt.value = String(i);
+        opt.textContent = item.label || item.url;
+        dlgJump.append(opt);
+      });
+      dlgJump.value = String(responseAt);
+    }
+
     // Every stored response linked from this page, in table order, so the
     // arrows walk them like the screenshot slideshow walks its rows.
     function responseItems() {
@@ -820,6 +901,12 @@
         dlgDownload.download = item.label.replace(/[^a-z0-9._-]+/gi, "_") + ".txt";
       }
       if (dlgOpen) dlgOpen.href = item.url;
+      if (dlgJump) dlgJump.value = String(responseAt);
+      if (dlgCopyURL) dlgCopyURL.dataset.copyText = new URL(item.url, location.href).href;
+      responseText = "";
+      findMarks = [];
+      if (dlgFind) dlgFind.value = "";
+      if (dlgFindCount) dlgFindCount.textContent = "";
       // An arrow pressed while a response is still loading wins: only the
       // latest request may fill the dialog.
       const seq = ++responseSeq;
@@ -831,15 +918,18 @@
         });
         if (seq !== responseSeq) return;
         if (!res.ok) {
-          dlgBody.textContent = "The response couldn't be read (" + res.status + ").";
+          responseText = "The response couldn't be read (" + res.status + ").";
+          dlgBody.textContent = responseText;
           return;
         }
         const text = await res.text();
         if (seq !== responseSeq) return;
-        dlgBody.textContent = text;
+        responseText = text;
+        renderResponse();
       } catch {
         if (seq !== responseSeq) return;
-        dlgBody.textContent = "The response couldn't be read.";
+        responseText = "The response couldn't be read.";
+        dlgBody.textContent = responseText;
       }
     }
 
@@ -847,24 +937,64 @@
       if (!canResponse) return;
       responses = responseItems();
       const i = responses.findIndex((item) => item.url === a.dataset.probeResponse);
+      fillJump();
+      applyWrap();
       if (!dlg.open) dlg.showModal();
       showResponse(i < 0 ? 0 : i);
     }
 
     if (canResponse) {
+      if (dlgFind) {
+        dlgFind.addEventListener("input", renderResponse);
+        dlgFind.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            stepFind(e.shiftKey ? -1 : 1);
+          } else if (e.key === "Escape" && dlgFind.value) {
+            e.preventDefault();
+            e.stopPropagation();
+            dlgFind.value = "";
+            renderResponse();
+          }
+        });
+      }
+      if (dlgFindPrev) dlgFindPrev.addEventListener("click", () => stepFind(-1));
+      if (dlgFindNext) dlgFindNext.addEventListener("click", () => stepFind(1));
+      if (dlgWrap) dlgWrap.addEventListener("change", () => {
+        wrapOn = dlgWrap.checked;
+        applyWrap();
+      });
+      if (dlgJump) dlgJump.addEventListener("change", () => {
+        const i = Number(dlgJump.value);
+        if (Number.isInteger(i) && i >= 0 && i < responses.length) showResponse(i);
+      });
       document.addEventListener("keydown", (e) => {
         if (!dlg.open || !responses.length) return;
-        if (e.key === "ArrowRight") {
+        const typing = e.target === dlgFind || (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
+        if (e.key === "ArrowRight" && !typing) {
           e.preventDefault();
           showResponse(responseAt + 1);
-        } else if (e.key === "ArrowLeft") {
+        } else if (e.key === "ArrowLeft" && !typing) {
           e.preventDefault();
           showResponse(responseAt - 1);
+        } else if (e.key === "/" && !typing) {
+          e.preventDefault();
+          if (dlgFind) {
+            dlgFind.focus();
+            dlgFind.select();
+          }
+        } else if ((e.key === "w" || e.key === "W") && !typing) {
+          e.preventDefault();
+          wrapOn = !wrapOn;
+          applyWrap();
         }
       });
       dlg.addEventListener("close", () => {
         responseSeq++;
         responses = [];
+        responseText = "";
+        findMarks = [];
+        if (dlgFind) dlgFind.value = "";
       });
     }
 

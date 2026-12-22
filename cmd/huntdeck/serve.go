@@ -26,6 +26,7 @@ import (
 	"github.com/mdpsec/huntdeck/internal/notify"
 	"github.com/mdpsec/huntdeck/internal/overrides"
 	"github.com/mdpsec/huntdeck/internal/platform"
+	"github.com/mdpsec/huntdeck/internal/platform/custom"
 	"github.com/mdpsec/huntdeck/internal/scheduler"
 	"github.com/mdpsec/huntdeck/internal/scope"
 	"github.com/mdpsec/huntdeck/internal/secretbox"
@@ -257,10 +258,28 @@ func serveOnce(parent context.Context, stderr io.Writer) (code int, again bool) 
 	}
 	deps := web.Deps{
 		Log: log, DB: a.db, Store: a.store, Poller: poller, Progress: progress, Platforms: infos, WebSyncs: webSyncs, Schedule: sched,
-		Version: version.String(), AllowedHosts: a.cfg.AllowedHosts, Timezone: a.cfg.Timezone, Notify: notifier, VNC: vnc,
+		Version: version.String(), AllowedHosts: a.cfg.AllowedHosts, Timezone: a.cfg.Timezone, Notify: notifier, VNC: vnc, DBPath: a.cfg.DBPath(),
 		ReconFiles: a.cfg.ReconFiles, ReconRescan: a.cfg.ReconRescan, ReconKeep: a.cfg.ReconKeep,
 		Browser: host, Accounts: a.saved, Restart: restart, ReadOnly: a.cfg.ReadOnly, FeedbackEmail: a.cfg.FeedbackEmail, ClientIPHeader: a.cfg.ClientIPHeader, PublicURL: a.cfg.PublicURL, XAccount: a.cfg.XAccount, RepoURL: a.cfg.RepoURL,
 		TurnstileSitekey: a.cfg.TurnstileSitekey, ExchangeRates: a.cfg.ExchangeRates,
+	}
+	for _, src := range a.cfg.Sources.List {
+		src := src
+		deps.CustomSources = append(deps.CustomSources, web.CustomSource{Name: src.Name, Test: func(ctx context.Context) (int, error) {
+			var client *httpclient.Client
+			if !filepath.IsAbs(src.Location) {
+				client = httpclient.New(httpclient.Options{RatePerSecond: 1, Burst: 1, Proxy: a.cfg.Proxy})
+			}
+			c, err := custom.New(custom.Options{Name: src.Name, Location: src.Location, HTTP: client})
+			if err != nil {
+				return 0, err
+			}
+			listing, err := c.ListPrograms(ctx)
+			if err != nil {
+				return 0, err
+			}
+			return len(listing.Programs), nil
+		}})
 	}
 	if h := a.cfg.HuntMail; h.Enabled() && !a.cfg.ReadOnly {
 		// Straight to Cloudflare, not through HUNTDECK_PROXY: that's for the
@@ -270,6 +289,7 @@ func serveOnce(parent context.Context, stderr io.Writer) (code int, again bool) 
 			log.Warn("HuntMail isn't usable; the Email page stays off", "err", err)
 		} else {
 			deps.Mail, deps.MailDomains = mail, h.Domains
+			notifier.Mail = mail
 		}
 	}
 	if !a.cfg.ReadOnly {

@@ -1,0 +1,38 @@
+{{define "topbar-actions"}}<a class="tb-btn" href="/metrics" title="Prometheus text metrics (same counts, no secrets)"><svg class="i"><use href="#i-activity"/></svg><span class="label">Metrics</span></a>{{end}}
+{{define "content"}}{{with .Data}}
+<h1 class="m-heading">Diagnostics</h1>
+<p class="muted">Read-only counts and sizes. Credentials, settings values, program names and report contents are never included. <a class="link" href="/metrics">Prometheus metrics</a> carry the same counts.</p>
+<section class="panel">
+  <div class="panel-head"><h2>HuntDeck</h2><span class="aside">version {{.Version}}{{if .Uptime}} · up {{.Uptime}}{{end}}</span></div>
+  <div class="panel-body diaggrid">
+    <div><span class="muted small">Database</span><b>{{if .DBBytes}}{{filesize .DBBytes}}{{else}}—{{end}}</b><span class="muted small">schema {{.SchemaVersion}}</span></div>
+    <div><span class="muted small">Recon files</span><b>{{if .ReconFilesBytes}}{{filesize .ReconFilesBytes}}{{else}}—{{end}}</b><span class="muted small">screenshots and responses mounted read-only</span></div>
+    <div><span class="muted small">Programs</span><b>{{num .Programs}}</b><span class="muted small">{{num .ProgramsPrivate}} private · {{num .ScopeEntries}} scope entries</span></div>
+    <div><span class="muted small">Poll runs</span><b>{{num .Runs}}</b><span class="muted small">{{num .Changes}} changes recorded</span></div>
+    <div><span class="muted small">Your reports</span><b>{{num .Reports}}</b></div>
+    <div><span class="muted small">Recon</span><b>{{num .ReconJobs}}</b><span class="muted small">{{num .ReconPending}} queued/running · {{num .ReconFindings}} hosts · {{num .ReconProbes}} probe lines</span></div>
+    <div><span class="muted small">Notifications</span><b>{{num .OutboxPending}}</b><span class="muted small">{{num .NotifyChannels}} channels on · {{num .OutboxFailed}} failed</span></div>
+    <div><span class="muted small">Saved views</span><b>{{num .SavedViews}}</b></div>
+    <div><span class="muted small">Custom source checks</span><b>{{num .CustomChecks}}</b></div>
+    <div><span class="muted small">Export / import runs</span><b>{{num .PortabilityRuns}}</b></div>
+  </div>
+</section>
+<section class="panel" id="usage">
+  <div class="panel-head"><h2>Storage usage</h2><span class="aside">counts by kind, largest first</span></div>
+  <div class="panel-body diaggrid">
+    {{range .Usage}}<div class="diagbar"><span title="{{.Display}}">{{.Label}}</span><progress class="bar" max="100" value="{{.Pct}}" aria-label="{{.Label}} relative count"></progress><b>{{num .Count}}</b></div>{{end}}
+  </div>
+  <p class="panel-foot">Bar widths are relative to the largest count.{{if not readOnly}} <a class="link" href="/recon/cleanup">Preview old recon runs to prune</a>.{{end}}</p>
+</section>
+{{if not readOnly}}<section class="panel" id="workers">
+  <div class="panel-head"><h2>Recon workers</h2><span class="aside">{{if .WorkersOn}}at least one reported in the last 5 minutes{{else}}none reported in the last 5 minutes{{end}}</span></div>
+  {{if .Workers}}<div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Version</th><th>Subfinder</th><th>Seen</th><th>Current job</th></tr></thead>
+    <tbody>{{range .Workers}}<tr>
+      <td>{{.Name}}</td><td>{{.Version}}</td><td>{{or .Subfinder "—"}}</td>
+      <td><span title="{{datetime .LastSeenAt}}">{{ago .LastSeenAt}}</span></td>
+      <td>{{with .CurrentJob}}<a class="link" href="/recon/{{.}}">#{{.}}</a>{{else}}<span class="muted">idle</span>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>{{else}}<div class="panel-body muted">No reconnaissance worker has checked in yet.</div>{{end}}
+</section>{{end}}
+{{end}}{{end}}

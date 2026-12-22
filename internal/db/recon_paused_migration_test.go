@@ -72,8 +72,8 @@ func TestReconPausedMigrationPreservesRows(t *testing.T) {
 		t.Fatalf("seed probe line: %v", err)
 	}
 
-	if n, err := d.Migrate(ctx, all, filepath.Join(dir, "backups"), discard); err != nil || n != 2 {
-		t.Fatalf("apply remaining migrations = %d, %v; want 2", n, err)
+	if n, err := d.Migrate(ctx, all, filepath.Join(dir, "backups"), discard); err != nil || n != len(all)-len(pre) {
+		t.Fatalf("apply remaining migrations = %d, %v; want %d", n, err, len(all)-len(pre))
 	}
 
 	var status, targetName, targets, outputPath, errText, worker, probePath, probeError string

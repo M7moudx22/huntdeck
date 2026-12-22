@@ -32,7 +32,7 @@
       help = document.createElement("dialog");
       help.className = "kb-help";
       help.setAttribute("aria-label", "Keyboard shortcuts");
-      const keys = [["/", "Search"], ["j / k", "Next / previous row"], ["Enter or o", "Open the row (Shift: in a new tab)"],
+      const keys = [["/", "Search"], ["Ctrl/⌘ K", "Quick search palette"], ["j / k", "Next / previous row"], ["Enter or o", "Open the row (Shift: in a new tab)"],
         ["x", "Tick the row's checkbox"], ["n", "A program's notes (on its page)"], ["v", "Your saved views (Hunt board, Programs, Targets)"], ...pages.map(([k, , name]) => ["g " + k, name]), ["?", "These shortcuts"], ["Esc", "Close"]];
       const h = document.createElement("h2");
       h.textContent = "Keyboard shortcuts";

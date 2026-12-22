@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -84,8 +85,17 @@ func TestOpenAPIDocumentsEveryRoute(t *testing.T) {
 // that comes back null where the schema says array fails).
 func TestAPIResponsesFitSchemas(t *testing.T) {
 	t.Parallel()
-	e := newTestEnv(t)
+	e := newTestEnv(t, func(d *Deps) {
+		d.CustomSources = []CustomSource{
+			{Name: "demo", Test: func(context.Context) (int, error) { return 2, nil }},
+			{Name: "broken", Test: func(context.Context) (int, error) { return 0, fmt.Errorf("read https://secret.example/x: failed") }},
+		}
+	})
 	e.addReports(t)
+	delID, err := e.store.SaveSavedView(context.Background(), "delete me", "/stats", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	c := e.client()
 	res, body := e.do(c, "GET", "/api/v1/openapi.json", nil, nil)
 	if res.StatusCode != http.StatusOK {
@@ -109,63 +119,93 @@ func TestAPIResponsesFitSchemas(t *testing.T) {
 
 	tests := []struct {
 		method, path, body string
+		ctype              string
 		status             int
 		schema             string
 	}{
-		{"GET", "/api/v1/board", "", 200, "Board"},
-		{"GET", "/api/v1/reports", "", 200, "MyReportList"},
-		{"GET", "/api/v1/reports?status=paid&sort=bounty&limit=1", "", 200, "MyReportList"},
-		{"GET", "/api/v1/reports?status=nonsense", "", 400, "Error"},
-		{"GET", "/api/v1/reports/analytics", "", 200, "ReportsAnalytics"},
-		{"GET", "/api/v1/reports/analytics?from=2020-01&to=2020-02", "", 200, "ReportsAnalytics"},
-		{"GET", "/api/v1/programs?state=all", "", 200, "ProgramList"},
-		{"GET", "/api/v1/programs?sort=huntscore&limit=1", "", 200, "ProgramList"},
-		{"GET", "/api/v1/programs?state=all&trends=1", "", 200, "ProgramList"},
-		{"GET", "/api/v1/programs?q=nothing-matches", "", 200, "ProgramList"},
-		{"GET", "/api/v1/programs/fake/acme", "", 200, "Program"},
-		{"GET", "/api/v1/programs/fake/evil", "", 200, "Program"},
-		{"GET", "/api/v1/programs/fake/missing", "", 404, "Error"},
-		{"GET", "/api/v2/programs?state=all", "", 200, "ProgramListV2"},
-		{"GET", "/api/v2/programs?state=all&trends=1&since=3650d", "", 200, "ProgramListV2"},
-		{"GET", "/api/v2/programs?since=nonsense", "", 400, "Error"},
-		{"GET", "/api/v2/invites", "", 200, "ProgramListV2"},
-		{"GET", "/api/v2/programs/fake/acme", "", 200, "ProgramV2"},
-		{"GET", "/api/v2/programs/fake/evil", "", 200, "ProgramV2"},
-		{"GET", "/api/v2/programs/fake/missing", "", 404, "Error"},
-		{"GET", "/api/v1/targets?kind=wildcards&format=json", "", 200, "TargetList"},
-		{"GET", "/api/v1/targets?kind=domains&scope=out&format=json", "", 200, "TargetList"},
-		{"GET", "/api/v1/targets?kind=roots&format=json", "", 200, "TargetList"},
-		{"GET", "/api/v1/targets", "", 400, "Error"},
-		{"GET", "/api/v1/match?host=shop.acme.example", "", 200, "HostMatch"},
-		{"GET", "/api/v1/match?host=acme.example", "", 200, "HostMatch"},
-		{"GET", "/api/v1/match?host=admin.acme.example", "", 200, "HostMatch"},
-		{"GET", "/api/v1/match?host=nothing.invalid", "", 200, "HostMatch"},
-		{"GET", "/api/v1/match", "", 400, "Error"},
-		{"POST", "/api/v1/match", "shop.acme.example\nadmin.acme.example\n192.0.2.7\nnothing.invalid\n", 200, "BulkMatch"},
-		{"GET", "/api/v1/changes?since=3650d", "", 200, "ChangeList"},
-		{"GET", "/api/v1/changes?since=3650d&kind=scope_added", "", 200, "ChangeList"},
-		{"GET", "/api/v1/changes?since=3650d&program=fake/acme", "", 200, "ChangeList"},
-		{"GET", "/api/v1/changes?program=fake/missing", "", 404, "Error"},
-		{"GET", "/api/v1/changes?program=acme", "", 404, "Error"},
-		{"GET", "/api/v1/disclosed", "", 200, "DisclosedList"},
-		{"GET", "/api/v1/disclosed?severity=critical", "", 200, "DisclosedList"},
-		{"GET", "/api/v1/paid", "", 200, "PaidList"},
-		{"GET", "/api/v1/paid?sort=bounty&min=100&since=3650d", "", 200, "PaidList"},
-		{"GET", "/api/v1/stats?state=all", "", 200, "StatsList"},
-		{"GET", "/api/v1/stats/platforms", "", 200, "StatsOverview"},
-		{"GET", "/api/v1/stats/platforms/fake", "", 200, "StatsPlatform"},
-		{"GET", "/api/v1/stats/platforms/fake?sort=name&q=acme&limit=1", "", 200, "StatsPlatform"},
-		{"GET", "/api/v1/stats/platforms/nowhere", "", 404, "Error"},
-		{"GET", "/api/v1/status", "", 200, "Status"},
-		{"POST", "/api/v1/poll/fake?mode=quick", "", 202, "OK"},
-		{"GET", "/healthz", "", 200, "OK"},
+		{"GET", "/api/v1/board", "", "", 200, "Board"},
+		{"GET", "/api/v1/reports", "", "", 200, "MyReportList"},
+		{"GET", "/api/v1/reports?status=paid&sort=bounty&limit=1", "", "", 200, "MyReportList"},
+		{"GET", "/api/v1/reports?status=nonsense", "", "", 400, "Error"},
+		{"GET", "/api/v1/reports/analytics", "", "", 200, "ReportsAnalytics"},
+		{"GET", "/api/v1/reports/analytics?from=2020-01&to=2020-02", "", "", 200, "ReportsAnalytics"},
+		{"GET", "/api/v1/programs?state=all", "", "", 200, "ProgramList"},
+		{"GET", "/api/v1/programs?sort=huntscore&limit=1", "", "", 200, "ProgramList"},
+		{"GET", "/api/v1/programs?state=all&trends=1", "", "", 200, "ProgramList"},
+		{"GET", "/api/v1/programs?q=nothing-matches", "", "", 200, "ProgramList"},
+		{"GET", "/api/v1/programs/fake/acme", "", "", 200, "Program"},
+		{"GET", "/api/v1/programs/fake/evil", "", "", 200, "Program"},
+		{"GET", "/api/v1/programs/fake/missing", "", "", 404, "Error"},
+		{"GET", "/api/v2/programs?state=all", "", "", 200, "ProgramListV2"},
+		{"GET", "/api/v2/programs?state=all&trends=1&since=3650d", "", "", 200, "ProgramListV2"},
+		{"GET", "/api/v2/programs?since=nonsense", "", "", 400, "Error"},
+		{"GET", "/api/v2/invites", "", "", 200, "ProgramListV2"},
+		{"GET", "/api/v2/programs/fake/acme", "", "", 200, "ProgramV2"},
+		{"GET", "/api/v2/programs/fake/evil", "", "", 200, "ProgramV2"},
+		{"GET", "/api/v2/programs/fake/missing", "", "", 404, "Error"},
+		{"GET", "/api/v1/targets?kind=wildcards&format=json", "", "", 200, "TargetList"},
+		{"GET", "/api/v1/targets?kind=domains&scope=out&format=json", "", "", 200, "TargetList"},
+		{"GET", "/api/v1/targets?kind=roots&format=json", "", "", 200, "TargetList"},
+		{"GET", "/api/v1/targets", "", "", 400, "Error"},
+		{"GET", "/api/v1/match?host=shop.acme.example", "", "", 200, "HostMatch"},
+		{"GET", "/api/v1/match?host=acme.example", "", "", 200, "HostMatch"},
+		{"GET", "/api/v1/match?host=admin.acme.example", "", "", 200, "HostMatch"},
+		{"GET", "/api/v1/match?host=nothing.invalid", "", "", 200, "HostMatch"},
+		{"GET", "/api/v1/match", "", "", 400, "Error"},
+		{"POST", "/api/v1/match", "shop.acme.example\nadmin.acme.example\n192.0.2.7\nnothing.invalid\n", "", 200, "BulkMatch"},
+		{"GET", "/api/v1/changes?since=3650d", "", "", 200, "ChangeList"},
+		{"GET", "/api/v1/changes?since=3650d&kind=scope_added", "", "", 200, "ChangeList"},
+		{"GET", "/api/v1/changes?since=3650d&program=fake/acme", "", "", 200, "ChangeList"},
+		{"GET", "/api/v1/changes?program=fake/missing", "", "", 404, "Error"},
+		{"GET", "/api/v1/changes?program=acme", "", "", 404, "Error"},
+		{"GET", "/api/v1/disclosed", "", "", 200, "DisclosedList"},
+		{"GET", "/api/v1/disclosed?severity=critical", "", "", 200, "DisclosedList"},
+		{"GET", "/api/v1/paid", "", "", 200, "PaidList"},
+		{"GET", "/api/v1/paid?sort=bounty&min=100&since=3650d", "", "", 200, "PaidList"},
+		{"GET", "/api/v1/stats?state=all", "", "", 200, "StatsList"},
+		{"GET", "/api/v1/stats/platforms", "", "", 200, "StatsOverview"},
+		{"GET", "/api/v1/stats/platforms/fake", "", "", 200, "StatsPlatform"},
+		{"GET", "/api/v1/stats/platforms/fake?sort=name&q=acme&limit=1", "", "", 200, "StatsPlatform"},
+		{"GET", "/api/v1/stats/platforms/nowhere", "", "", 404, "Error"},
+		{"GET", "/api/v1/status", "", "", 200, "Status"},
+		{"POST", "/api/v1/poll/fake?mode=quick", "", "", 202, "OK"},
+		{"GET", "/api/v1/diagnostics", "", "", 200, "Diagnostics"},
+		{"GET", "/api/v1/search?q=acme", "", "", 200, "Search"},
+		{"GET", "/api/v1/search?q=api.acme.example", "", "", 200, "Search"},
+		{"GET", "/api/v1/sources", "", "", 200, "CustomSourceList"},
+		{"POST", "/api/v1/sources/demo/test", "", "", 200, "CustomSourceCheck"},
+		{"POST", "/api/v1/sources/broken/test", "", "", 422, "CustomSourceCheck"},
+		{"POST", "/api/v1/sources/missing/test", "", "", 404, "Error"},
+		{"GET", "/api/v1/views?page=/programs", "", "", 200, "SavedViewList"},
+		{"POST", "/api/v1/views", "name=second&page=/programs&query=sort%3Dname", "application/x-www-form-urlencoded", 200, "SavedView"},
+		{"POST", "/api/v1/views", "name=&page=bad&query=", "application/x-www-form-urlencoded", 400, "Error"},
+		{"POST", "/api/v1/views/" + strconv.FormatInt(delID, 10) + "/delete", "", "", 200, "OK"},
+		{"POST", "/api/v1/views/999999/delete", "", "", 404, "Error"},
+		{"GET", "/api/v1/portability/export", "", "", 200, "PortableData"},
+		{"POST", "/api/v1/portability/import", `{"format":"huntdeck-portable","version":1}`, "application/json", 200, "PortableImportResult"},
+		{"POST", "/api/v1/portability/import", `{"format":"other","version":1}`, "application/json", 400, "Error"},
+		{"GET", "/api/v1/recon/changes?program=fake/acme", "", "", 200, "ReconChangeList"},
+		{"GET", "/api/v1/recon/changes?kind=bad", "", "", 400, "Error"},
+		{"GET", "/api/v1/recon/changes?program=fake/missing", "", "", 404, "Error"},
+		{"GET", "/api/v1/recon/schedules", "", "", 200, "ReconScheduleList"},
+		{"POST", "/api/v1/recon/programs/fake/acme/schedule", `{"enabled":true,"interval_minutes":15}`, "application/json", 200, "ReconSchedule"},
+		{"POST", "/api/v1/recon/programs/fake/acme/schedule", `{"interval_minutes":1}`, "application/json", 400, "Error"},
+		{"POST", "/api/v1/recon/programs/fake/missing/schedule", `{"enabled":true}`, "application/json", 404, "Error"},
+		{"POST", "/api/v1/recon/programs/fake/acme/retention", `{"keep_runs":2}`, "application/json", 200, "ReconRetention"},
+		{"POST", "/api/v1/recon/programs/fake/acme/retention", `{"keep_runs":-1}`, "application/json", 400, "Error"},
+		{"GET", "/api/v1/recon/programs/fake/acme", "", "", 200, "ReconProgram"},
+		{"GET", "/api/v1/recon/programs/fake/missing", "", "", 404, "Error"},
+		{"GET", "/api/v1/recon/programs/fake/acme", "", "", 200, "ReconProgram"},
+		{"GET", "/healthz", "", "", 200, "OK"},
 	}
 	for _, tt := range tests {
 		req, err := http.NewRequestWithContext(context.Background(), tt.method, e.srv.URL+tt.path, strings.NewReader(tt.body))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tt.body != "" {
+		if tt.ctype != "" {
+			req.Header.Set("Content-Type", tt.ctype)
+		} else if tt.body != "" {
 			req.Header.Set("Content-Type", "text/plain")
 		}
 		res, err := c.Do(req)

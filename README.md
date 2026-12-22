@@ -50,21 +50,39 @@ copy adds yours.
   run's page has a live terminal with the exact commands and verbose output
   from subfinder and httpx, and the files stay on your disk too.
   [How](docs/recon.md).
-- **Your reports and your numbers.** Your own reports on HackerOne, Bugcrowd
-  and Intigriti, read with the logins HuntDeck already has (titles, states,
-  severities, dates and bounties; never write-ups or comments), plus any you
-  add by hand: which need your reply, which have gone quiet, and Analytics:
-  acceptance and duplicate rates, earnings by month, how triage treats the
-  severities you submit, and your times against the ones programs publish.
+  **Scan domains** on Recon also accepts a domain list and a directory name,
+  grouping enumeration and HTTP-probe results in a private local program.
+  Any program's Scope tab can add custom in-scope or out-of-scope assets;
+  these stay local and survive platform polling.
+- **Your reports and your numbers.** Your own reports on HackerOne, Bugcrowd,
+  Intigriti and YesWeHack, read with the logins HuntDeck already has (titles,
+  states, severities, dates and bounties; never write-ups or comments), plus
+  any you add by hand: which need your reply, which have gone quiet, and
+  Analytics: acceptance and duplicate rates, earnings by month, effort and
+  earnings per hour, how triage treats the severities you submit, and your
+  times against the ones programs publish. Add private notes, tags, follow-up
+  dates, effort estimates and reminders to any report, bulk-edit the list, and
+  import or export reports as CSV/JSON; syncs never touch your workflow data.
 - **Email for signups.** With [HuntMail](https://github.com/mdpsec/huntmail)
   (a catch-all inbox on your own Cloudflare account), each program gets an
   Email tab: make a fresh address for it in one click, and read its mail with
   the one-time codes and links ready to copy, newsletters kept out of the
-  way, and senders you're done with blocked. HuntDeck sets HuntMail up for
-  you: a domain on Cloudflare and an API token are all it takes.
-- **Notifications.** Discord, Telegram or webhooks: new invites, launches,
-  new scope, bounty raises, and on your own reports a bounty, a new state or
-  a question for you, as they happen or as a daily digest.
+  way, and senders you're done with blocked. Star and label messages locally
+  and filter by them. HuntDeck sets HuntMail up for you: a domain on
+  Cloudflare and an API token are all it takes.
+- **Notifications.** Discord, Telegram, Slack, ntfy, Pushover or any webhook:
+  new invites, launches, new scope, bounty raises, your reports, follow-up
+  reminders, new mail with a code or link, and recon hosts found, changed or
+  gone, as they happen or as a daily digest, with quiet hours and reusable
+  presets.
+- **Recon that tracks change.** Besides screenshots and stored responses, the
+  Recon page now records new, changed and gone hosts with per-program rescan
+  schedules and retention, previews cleanup before pruning, and searches,
+  wraps, copies and jumps around stored responses.
+- **Tools for running it.** Saved views kept on the server, an export/import
+  file for your own metadata, universal search (Ctrl/⌘-K), a Diagnostics page,
+  Prometheus `/metrics`, `huntdeck doctor`, custom-source checks, and a
+  read-only public copy that hides private pages.
 - **Polite to platforms.** Per-platform rate limits, `Retry-After`, bounded
   retries, and a removal is only recorded from a complete listing, so a
   failed poll never makes your programs look gone.
@@ -104,8 +122,8 @@ on an ARM machine (Apple Silicon, Raspberry Pi, ARM servers) use
    `.env`; see [Platforms](#platforms) for what each needs. HuntDeck signs in,
    imports everything within a few minutes and keeps it fresh from then on.
    Settings › Polling shows whether each credential was accepted.
-3. **Optional:** add a Discord or Telegram channel in Settings ›
-   Notifications.
+3. **Optional:** add a Discord, Telegram, Slack, ntfy, Pushover or webhook
+   channel in Settings › Notifications.
 
 HuntDeck has no login: it's published on `127.0.0.1` only. To use it from
 your phone or another computer, reach it over a private network such as
@@ -168,7 +186,8 @@ scope tracker, on this machine with Docker Compose, then check it works.
 | Anything else | A script of yours that writes a JSON document | [Custom sources](docs/custom-sources.md) |
 
 Your own reports (Reports, Analytics) come with the HackerOne token, the
-Bugcrowd login and the Intigriti website login; YesWeHack's aren't read yet.
+Bugcrowd login, the Intigriti website login and the YesWeHack login (or
+token).
 
 Programs that aren't on any platform can be added by hand (**Add program** on
 Programs). Where HuntDeck reads a platform's website rather than an official
@@ -186,8 +205,8 @@ for each platform, including request budgets: [docs/platforms.md](docs/platforms
   output through the scope check
 - [Subdomain reconnaissance](docs/recon.md): the subfinder worker, where it
   saves results, and the Recon page
-- [Notifications](docs/notifications.md): Discord, Telegram, webhooks and
-  their rules
+- [Notifications](docs/notifications.md): Discord, Telegram, Slack, ntfy,
+  Pushover, webhooks, rules, quiet hours and presets
 - [Platforms](docs/platforms.md): what's read from each platform, and how
 - [Seeds](docs/seeds.md): the starter seed, and sharing your public data
 - [Custom sources](docs/custom-sources.md) and

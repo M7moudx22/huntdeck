@@ -81,6 +81,26 @@ func FromReportNotices(ns []store.ReportNotice) []Event {
 	return out
 }
 
+// FromReportReminders turns due report follow-up reminders into events.
+func FromReportReminders(ns []store.ReportReminderNotice) []Event {
+	out := make([]Event, 0, len(ns))
+	for _, n := range ns {
+		r := n.Report
+		name := r.ProgramName
+		if name == "" {
+			name = r.ProgramHandle
+		}
+		detail := "Follow-up reminder due " + n.Reminder.DueAt.UTC().Format("2 Jan 2006")
+		if n.Reminder.Note != "" {
+			detail += " · " + n.Reminder.Note
+		}
+		out = append(out, Event{Kind: EventReportReminder, At: n.Reminder.DueAt, Platform: r.Platform, Detail: detail,
+			Report: &Report{ID: r.ID, Title: r.Title, URL: r.URL, State: r.State, Severity: r.Severity,
+				ProgramName: name, ProgramHandle: r.ProgramHandle, Private: r.ProgramPrivate}})
+	}
+	return out
+}
+
 func severityLabel(s string) string {
 	for _, sv := range reports.Severities {
 		if sv.Key == s {

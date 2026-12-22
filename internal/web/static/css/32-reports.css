@@ -4,9 +4,10 @@
 .rlist th.c-sev { width: 150px; }
 .rlist th.c-state { width: 124px; }
 .rlist th.c-bounty { width: 96px; }
-.rlist th:is(.c-submitted, .c-triaged, .c-closed) { width: 104px; }
+.rlist th:is(.c-submitted, .c-followup, .c-reminder, .c-triaged, .c-closed) { width: 104px; }
 .rlist th.c-activity { width: 112px; }
-table.rlist :is(.c-triaged, .c-closed):not(.col-show) { display: none !important; } /* until chosen in Customize; cards too */
+table.rlist :is(.c-tag, .c-followup, .c-reminder, .c-triaged, .c-closed):not(.col-show) { display: none !important; } /* until chosen in Customize; cards too */
+.rlist th.c-tag { width: 150px; }
 .rlist td.c-bounty { line-height: 1.25; }
 .rlist tr.quiet td { opacity: .62; }
 .rlist .ic { width: 12px; height: 12px; margin-left: 2px; vertical-align: -2px; }
@@ -126,3 +127,21 @@ svg.agree { display: block; width: 100%; height: 12px; margin-bottom: 10px; bord
 /* Earned in all sits beside the bar charts on wide screens: as tall as they are. */
 .aboard .mchart .mc-plot { height: 193px; }
 @container (max-width: 560px) { .bc-total, .bc-axis, .bc-months text { font-size: 9px; } }
+
+/* Report workflow: bulk edit bar, tags, notes, reminders and effort. */
+.bulkbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.bulkbar label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); margin: 0; }
+.bulkbar select, .bulkbar input { font-size: 12px; min-height: 30px; }
+.rlist .c-check { width: 28px; text-align: center; }
+.wfform { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 8px 0 14px; }
+.wfform label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); margin: 0; flex: 1 1 180px; }
+.wfform input[type="text"], .wfform input[type="date"], .wfform input[type="number"], .wfform textarea { font-size: 12.5px; }
+.wflist { list-style: none; padding: 0; margin: 6px 0 12px; display: grid; gap: 8px; }
+.wflist li { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.wfnote-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.wfnotes p { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wfnotes details { margin-top: 4px; }
+#notes h3, #reminders h3 { font-size: 13px; margin: 14px 0 6px; }
+.diaggrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.diaggrid > div { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.diaggrid b { font-size: 20px; font-variant-numeric: tabular-nums; }

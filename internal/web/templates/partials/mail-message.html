@@ -17,6 +17,11 @@
       <span class="muted" title="{{datetime .ReceivedAt}}">{{ago .ReceivedAt}}</span>
       {{if .Newsletter}}<span class="chip" title="HuntMail took it for a newsletter: list headers, no code or link to act on. The Email page leaves these out unless you ask for them">newsletter</span>{{end}}
     </div>
+    <div class="mflags">
+      <form method="post" action="/email/{{.ID}}/flag" class="mflag-star"><input type="hidden" name="action" value="star"><input type="hidden" name="value" value="{{if .Starred}}0{{else}}1{{end}}"><input type="hidden" name="return" value="{{.Return}}"><button type="submit" class="button secondary small mstar-btn{{if .Starred}} on{{end}}" aria-pressed="{{if .Starred}}true{{else}}false{{end}}" title="{{if .Starred}}Remove your star{{else}}Star this message{{end}}">{{if .Starred}}★ Starred{{else}}☆ Star{{end}}</button></form>
+      <form method="post" action="/email/{{.ID}}/flag" class="mflag-label"><input type="hidden" name="action" value="label"><input type="hidden" name="return" value="{{.Return}}"><label><span class="muted small">Your label</span><input type="text" name="value" value="{{.Label}}" maxlength="40" list="mail-labels" placeholder="e.g. To follow up" autocomplete="off"></label><button type="submit" class="button secondary small">Save label</button>{{if .Label}}<button type="submit" class="link small" name="clear" value="1" title="Clear your label">Clear</button>{{end}}</form>
+      {{if .Labels}}<datalist id="mail-labels">{{range .Labels}}<option value="{{.}}">{{end}}</datalist>{{end}}
+    </div>
   </div>
   <div class="actions">
     {{if .HasHTML}}<a class="button small" href="/email/{{.ID}}/view" target="_blank" rel="noopener noreferrer" title="HuntMail's own view, locked down: no scripts, no remote images">Open full view</a>

@@ -14,6 +14,8 @@ var reportViews = []struct{ Label, Title, Query string }{
 	{"Needs you", "The program is waiting on your reply", "status=you"},
 	{"Gone quiet", "Not decided yet, and no word from the program for a while (Settings › Reports sets how long)", "status=stale"},
 	{"Awaiting bounty", "Valid, with nothing paid yet", "status=unpaid"},
+	{"Follow-ups due", "Reports whose follow-up date has passed", "followup=overdue"},
+	{"Reminders due", "Reports with a reminder due now", "reminder=due"},
 	{"Newest submitted", "The latest you submitted first", "sort=submitted"},
 	{"Biggest bounties", "The best paid first", "sort=bounty&status=paid"},
 }
@@ -23,7 +25,7 @@ var reportViews = []struct{ Label, Title, Query string }{
 var reportViewKeeps = []string{"q", "platform", "program"}
 
 // reportViewKeys are the query keys saved views keep.
-var reportViewKeys = []string{"status", "platform", "state", "severity", "year", "q", "program", "sort", "rev"}
+var reportViewKeys = []string{"status", "platform", "state", "severity", "year", "tag", "followup", "reminder", "q", "program", "sort", "rev"}
 
 // reportViewGroup is the rail's Views: the one matching the query (what
 // views keep aside) is on, and turning it off clears it.
@@ -66,6 +68,8 @@ func reportViewGroup(q url.Values) railGroup {
 var reportColumns = columnPicker{Name: "reports", Label: "Customize", Icon: "grid", Fixed: "Program", Columns: []tableColumn{
 	{Key: "report", Label: "Report"}, {Key: "sev", Label: "Severity"}, {Key: "state", Label: "State"},
 	{Key: "bounty", Label: "Earned"}, {Key: "submitted", Label: "Submitted"}, {Key: "activity", Label: "Activity"},
+	{Key: "followup", Label: "Follow-up"}, {Key: "reminder", Label: "Reminder"},
+	{Key: "tag", Label: "Tags"},
 	{Key: "triaged", Label: "Triaged"}, {Key: "closed", Label: "Closed"},
 }}
 

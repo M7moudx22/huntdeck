@@ -36,6 +36,8 @@ type Notifier struct {
 	TelegramAPI string
 	// Timezone is the default zone for digest times (see store.Timezone).
 	Timezone string
+	// Mail, when set, supplies HuntMail messages for new-mail alerts.
+	Mail MailSource
 
 	pruned time.Time
 }
@@ -67,8 +69,9 @@ func (n *Notifier) Run(ctx context.Context) {
 // what's due.
 func (n *Notifier) Tick(ctx context.Context) error {
 	now := n.Store.Now()
-	err := errors.Join(n.queueRuns(ctx), n.queueLongPauses(ctx, now), n.queueReportNotices(ctx, now), n.queueDigests(ctx, now),
-		n.sendDue(ctx, now))
+	err := errors.Join(n.queueRuns(ctx), n.queueLongPauses(ctx, now), n.queueReportNotices(ctx, now),
+		n.queueReportReminders(ctx, now), n.queueMailNotifications(ctx, now),
+		n.queueReconChanges(ctx), n.queueDigests(ctx, now), n.sendDue(ctx, now))
 	if now.Sub(n.pruned) > time.Hour {
 		n.pruned = now
 		err = errors.Join(err, n.Store.PruneOutbox(ctx, now.Add(-keepOutbox)))
@@ -206,6 +209,28 @@ func (n *Notifier) queueReportNotices(ctx context.Context, now time.Time) error 
 	return n.Store.QueueReportNotices(ctx, ids, outbox, pending)
 }
 
+// queueReportReminders queues notifications for due report follow-up
+// reminders and marks them notified in one transaction with the outbox.
+func (n *Notifier) queueReportReminders(ctx context.Context, now time.Time) error {
+	notices, err := n.Store.DueReportReminderNotices(ctx, now)
+	if err != nil || len(notices) == 0 {
+		return err
+	}
+	chans, err := n.channels(ctx)
+	if err != nil {
+		return err
+	}
+	outbox, pending, err := route(chans, FromReportReminders(notices))
+	if err != nil {
+		return err
+	}
+	ids := make([]int64, len(notices))
+	for i, rn := range notices {
+		ids[i] = rn.Reminder.ID
+	}
+	return n.Store.QueueReportReminders(ctx, ids, outbox, pending, now)
+}
+
 // runEvents are a poll's events: its changes, and a platform alert when
 // polls start or stop failing. Saving a program added by hand is a poll
 // too, of nothing new to the user: it has none.
@@ -298,6 +323,29 @@ func (n *Notifier) queueDigests(ctx context.Context, now time.Time) error {
 	return nil
 }
 
+// queueReconChanges queues reconnaissance diffs for the channels that ask
+// for them, marking every change handled once queued.
+func (n *Notifier) queueReconChanges(ctx context.Context) error {
+	changes, err := n.Store.UnnotifiedReconChanges(ctx, 500)
+	if err != nil || len(changes) == 0 {
+		return err
+	}
+	chans, err := n.channels(ctx)
+	if err != nil {
+		return err
+	}
+	events := FromReconChanges(changes)
+	outbox, pending, err := route(chans, events)
+	if err != nil {
+		return err
+	}
+	ids := make([]int64, len(changes))
+	for i, c := range changes {
+		ids[i] = c.ID
+	}
+	return n.Store.QueueReconChanges(ctx, ids, outbox, pending)
+}
+
 // sendDue delivers each channel's next due message, recording progress so
 // a retry never repeats a part that went out.
 func (n *Notifier) sendDue(ctx context.Context, now time.Time) error {
@@ -311,6 +359,14 @@ func (n *Notifier) sendDue(ctx context.Context, now time.Time) error {
 		c, err := n.Store.NotifyChannel(ctx, m.ChannelID)
 		if err != nil {
 			return err
+		}
+		if m.Kind != store.OutboxDigest {
+			if until, quiet := InQuietHours(c.QuietFrom, c.QuietTo, now, loc); quiet {
+				if err := n.Store.OutboxDefer(ctx, m.ID, until); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		var events []Event
 		if err := json.Unmarshal([]byte(m.Events), &events); err != nil {
@@ -359,14 +415,38 @@ func (n *Notifier) deliver(ctx context.Context, c store.NotifyChannel, kind stri
 	base string, loc *time.Location) (int, error) {
 	cfg := ParseConfig(c.Config)
 	if c.Kind == store.NotifyWebhook {
-		body, err := webhookBody(kind, events, at, base)
-		if err != nil {
-			return 0, err
+		switch cfg.Provider {
+		case "", "generic":
+			body, err := webhookBody(kind, events, at, base)
+			if err != nil {
+				return 0, err
+			}
+			if err := n.sendWebhook(ctx, cfg, kind, body); err != nil {
+				return 0, err
+			}
+			return 1, nil
+		case "slack", "ntfy", "pushover":
+			var st style = plainStyle{}
+			limit := 3500
+			var send func(context.Context, Config, string) error
+			switch cfg.Provider {
+			case "slack":
+				st, limit, send = discordStyle{}, 3900, n.sendSlack
+			case "ntfy":
+				limit, send = 3500, n.sendNtfy
+			case "pushover":
+				limit, send = 1000, n.sendPushover
+			}
+			parts := renderer{st: st, base: base, loc: loc}.parts(kind, events, at, limit)
+			for i := skip; i < len(parts); i++ {
+				if err := send(ctx, cfg, parts[i]); err != nil {
+					return i, err
+				}
+			}
+			return len(parts), nil
+		default:
+			return 0, &sendError{msg: "unknown webhook provider", permanent: true}
 		}
-		if err := n.sendWebhook(ctx, cfg, kind, body); err != nil {
-			return 0, err
-		}
-		return 1, nil
 	}
 	var parts []string
 	var send func(context.Context, Config, string) error

@@ -60,6 +60,8 @@ docker compose logs --tail 100 huntdeck          # what it's doing, errors
 docker compose exec huntdeck /huntdeck status    # what's stored, recent polls
 docker compose exec huntdeck /huntdeck poll --platform h1 --mode quick
 docker compose exec huntdeck /huntdeck export wildcards
+docker compose exec huntdeck /huntdeck doctor          # version, storage, counts, platforms, workers
+docker compose exec huntdeck /huntdeck sources test    # validate custom source documents
 docker compose exec huntdeck /huntdeck --help    # every command
 docker compose pull && docker compose up -d      # update (the database upgrades itself, after a backup)
 ```
@@ -186,6 +188,16 @@ to the container. If you couldn't run something, say so.
    `frame-ancestors 'none'`.
 
 ### Go conventions
+
+- Local scope additions use `scope_entries.manual`, a separate `manual:` key
+  namespace and `Store.AddManualScope`; platform syncs must never rekey,
+  overwrite or remove them. Exclude both entries and derived targets from
+  public seeds. Independent program listings also exclude these local extras.
+- Recon's domain-list form creates a private independent program and ordinary
+  whole-program job, preserving the worker's capture and response pipeline.
+  Its directory name is a validated unused handle, never a filesystem path.
+- Mail label/star search traverses HuntMail pages with a deadline and cursor
+  loop detection. Never report partial traversal results as a complete inbox.
 
 - The Go version pinned in `go.mod`; `gofmt`/`goimports` clean.
 - Standard library and `golang.org/x/*` first; a new third-party module

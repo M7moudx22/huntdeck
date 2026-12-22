@@ -7,6 +7,95 @@ version.
 
 ## Unreleased
 
+- **Direct domain scans.** Recon's **Scan domains** accepts one or several
+  domains and an unused directory name, creates a private local program,
+  and queues subdomain enumeration plus HTTP probing. Results, screenshots
+  and stored-response navigation use the existing worker pipeline. Files go
+  under `independent/<directory>/`; repeat runs use that program's queue action.
+- **Custom scope.** Every program's Scope tab can add local in-scope or
+  out-of-scope assets with notes. They are marked custom, survive platform
+  polling and are excluded from public seeds. Local scope does not grant
+  authorization to test.
+- **Workflow filters.** Reports can filter by tags, scheduled/overdue/missing
+  follow-ups and open/due/missing reminders. Customize adds sortable Tags,
+  Follow-up and Reminder columns, also available in filtered CSV exports.
+  Recon changes gains inclusive date-range filtering and an all-pages CSV.
+- **Existing notification channels.** Apply a saved preset to a compatible
+  existing channel without changing its name, destination or secrets.
+- **Full-inbox mail flags.** Label and starred searches traverse all matching
+  HuntMail pages instead of only the newest 200 messages. A failed or timed-out
+  traversal reports an error rather than an incomplete total; no second copy
+  of inbox bodies is stored.
+
+- **Recon change tracking and notifications.** Finished runs now record
+  findings and host state changes (`new`, `changed`, `gone`), with a
+  `/recon/changes` page and `/api/v1/recon/changes` API (filter by program,
+  kind, query and time). A URL-only scheme or trailing-slash change is not
+  reported; a moved redirect is reported as `location`. Per-program
+  whole-program rescan schedules and retention overrides live on a program's
+  Subdomains tab and in `/api/v1/recon/schedules` and
+  `/api/v1/recon/programs/{platform}/{handle}`; schedules queue only while a
+  worker is online and default to every 12 hours (15 minutes to 10 years).
+  `/recon/cleanup` previews retention and prunes only after confirmation,
+  never touching active jobs. New notification events `recon_new`,
+  `recon_changed` and `recon_gone` summarise a run's changes by program.
+- **Stored-response tools.** The response dialog gains in-response search
+  (Enter/Shift+Enter between matches), line wrapping, a copy-link button and
+  a jump list for the page's responses.
+- **Notifications.** Webhook channels can now target Slack incoming webhooks,
+  ntfy topics and Pushover (in addition to generic JSON webhooks), with
+  provider validation and masked addresses. Channels have daily quiet hours
+  (instant messages wait until the window ends; digests still arrive at their
+  time), reusable presets store only rules and timing, and new events cover
+  `report_reminder` (follow-ups due), `mail_new` (HuntMail mail with a code or
+  action link; bodies are never sent) and recon changes.
+- **Report workflow.** Reports gain private notes, tags, follow-up dates,
+  effort estimates and reminders (shown on the report page and kept across
+  syncs; never read from or written to a platform). Reports can be bulk-edited
+  (tag, state, follow-up), imported from CSV/JSON at `/reports/import`, and
+  exported with workflow metadata at `/reports/export.json`. Analytics now
+  reports logged effort, reports with effort and earnings per hour.
+- **YesWeHack own reports.** HuntDeck reads your YesWeHack reports and
+  payments through the API the website uses (paginated listing, report detail
+  and logs; a reward is used as a payment fallback when no bounty log exists).
+  Only safe summary fields are stored: never report text, messages or
+  attachments.
+- **Diagnostics and health checks.** New `/diagnostics` page,
+  `/api/v1/diagnostics`, Prometheus text `/metrics`, and
+  `huntdeck doctor [--json]` report version, database and recon-file sizes,
+  schema version, stored counts and (outside read-only copies) recon workers.
+  They never expose credentials, settings values, program names or report
+  contents. `huntdeck sources test [NAME]` validates custom source documents
+  without polling.
+- **Saved views and portability.** Server-side saved views live at `/views`
+  and `/api/v1/views` (list with optional `page`, save, delete), while
+  browser views keep working. `/settings/portability` and
+  `/api/v1/portability/export|import` move your own metadata (saved views,
+  program and report tags, report notes/follow-up/effort/reminders, mail
+  stars/labels/addresses, notification presets) between HuntDeck copies;
+  credentials, sessions, webhook URLs, platform data and report contents are
+  never included. Each export/import is recorded in history.
+- **Universal search.** Ctrl/⌘-K opens a quick search palette for programs,
+  your reports, mail, pages and scope checks; `/api/v1/search` and
+  `/search/all` offer the same results. `/` still focuses the top search bar
+  and the existing `/search` routing is unchanged. A skip link and the
+  palette shortcut were added to keyboard navigation.
+- **HuntMail productivity.** Messages can be starred and given local labels
+  (kept in HuntDeck, never sent to HuntMail); the Email page filters by
+  starred and label and pages those local filters over the newest 200
+  messages.
+- **Custom source checks.** `/sources` lists configured custom sources with
+  test history and a **Test now** button; `GET /api/v1/sources` and
+  `POST /api/v1/sources/{name}/test` expose the same, with HTTP 422 on
+  failure. Errors are sanitised before storage/display: URLs become
+  `[address]` and absolute paths `[path]`, and source locations are never
+  shown. A successful check returns `{ok, programs, error, checked_at}`.
+- **Read-only copies.** A read-only copy hides private and user-data pages
+  and APIs (recon, results, reports, mail, invites, views, portability,
+  custom sources, restart, credentials) and serves picture tours for the main
+  pages instead; all non-GET requests except `/api/v1/match` are refused.
+  Diagnostics and metrics expose counts and sizes only, and search omits
+  private/user hits.
 - Recon's stored-response dialog now walks the page's HTTP responses with the
   ← and → keys (with a position count and an Esc/arrow hint beneath the
   response), just as the screenshot slideshow walks its rows.

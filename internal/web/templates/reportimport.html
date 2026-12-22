@@ -1,0 +1,17 @@
+{{define "topbar-title"}}<h1>Import reports</h1>{{end}}
+{{define "content"}}{{with .Data}}
+<section class="panel">
+  <div class="panel-head"><h2>Import reports by hand</h2><span class="aside">adds reports as your own; nothing is read from a platform</span></div>
+  <div class="panel-body">
+    {{if .Done}}<p class="note">Imported {{.Done}} {{plural .Done "report" "reports"}}{{if and .Skipped (ne .Skipped "0")}}; skipped {{.Skipped}} that couldn't be read{{end}}.</p>{{end}}
+    {{if .Error}}<p class="note bad">{{.Error}}</p>{{end}}
+    <form method="post" action="/reports/import">
+      <label><span>Paste CSV or JSON</span>
+        <textarea name="data" rows="14" required spellcheck="false" placeholder="platform,program,title,url,state,severity,submitted_severity,submitted,closed&#10;independent,Acme,Reflected XSS,https://example.com/advisory,valid,medium,,2026-01-15,"></textarea></label>
+      <p class="note small">JSON accepts an array of report objects or a <code>/reports/export.json</code> file. CSV needs a header row; valid platform values: {{range $i, $p := reportPlatformChoices}}{{if $i}}, {{end}}{{$p}}{{end}}. States are the ones the Reports page uses; severity may be empty.</p>
+      <button class="button" type="submit">Import reports</button>
+      <a class="button secondary" href="/reports">Back to reports</a>
+    </form>
+  </div>
+</section>
+{{end}}{{end}}

@@ -62,6 +62,24 @@ func (s *Store) SetTags(ctx context.Context, programID int64, tags []string) err
 	})
 }
 
+// ProgramTags returns one program's tags, in order.
+func (s *Store) ProgramTags(ctx context.Context, programID int64) ([]string, error) {
+	rows, err := s.db.R.QueryContext(ctx, `SELECT tag FROM program_tags WHERE program_id = ? ORDER BY tag`, programID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 // TagCount is a tag and how many live programs have it.
 type TagCount struct {
 	Tag      string

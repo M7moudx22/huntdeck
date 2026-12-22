@@ -13,6 +13,17 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
 
 ## What it does
 
+- **Scan domains directly.** Open **Recon → Scan domains**, enter an unused
+  lowercase directory name such as `acme-recon`, and one or more domains
+  (lines, spaces or commas). Confirm authorization and choose **Enumerate and
+  probe**. Up to 500 distinct domains are accepted; URLs, IPs, paths and flags
+  are rejected. A private independent program stores the scope and results;
+  the worker saves files under `<output>/independent/acme-recon/`. Names cannot
+  traverse directories or overwrite an existing local program. Queue that
+  program again for later scans. The same screenshots, response storage and
+  response navigation work as for platform programs. Platform authorization
+  and out-of-scope rules are not checked for these user-supplied domains.
+
 - **Subfinder for wildcards and root domains.** HuntDeck enumerates
   subdomains for targets that are wildcards (`*.example.com` entries) or root
   domains (`example.com`, including a URL whose host is that root such as
@@ -105,6 +116,30 @@ install: HuntDeck stays in its container, the worker runs on your WSL host
   programs, programs whose last run is recent, and programs with a job
   already queued, running or paused are left alone; queue a program once by
   hand to add it to the refresh.
+- **Per-program schedules and retention.** A program's Subdomains tab can set
+  its own whole-program rescan interval (15 minutes to 10 years, default
+  43200 minutes / 30 days) and its own run retention (`keep_runs`, `0` uses
+  `HUNTDECK_KEEP_RUNS`). Schedules are queued only while a worker is online
+  and never queue a program with an active job; the last queued time is
+  shown and exposed by the API.
+- **Change tracking.** Finished whole-program runs compare findings and host
+  state with the previous run and record `new`, `changed` and `gone` entries:
+  subdomains and probed hosts, plus field changes (`status`, `title`, `tech`,
+  `ip`, `server`, `cname`, `location`, `url`). URL-only scheme or
+  trailing-slash churn is ignored; a moved redirect is reported as
+  `location`. Only a whole-program run marks findings or hosts gone, so a
+  single-target scan never looks like a loss. **Changes** on the Recon page
+  (`/recon/changes`) filters by kind, host or program and a From/Through date
+  range (inclusive, in your display timezone). **Export CSV** downloads all
+  matching pages, not just the current page; each program's
+  Subdomains tab shows its overview, current probed hosts and recent changes.
+  Changes can notify through the `recon_new`, `recon_changed` and `recon_gone`
+  events.
+- **Cleanup preview and prune.** `/recon/cleanup` (also linked from
+  Diagnostics) is a dry run of retention: it shows which finished runs would
+  be pruned for the chosen keep count and optional program, without touching
+  anything. Confirming **Prune** applies the same rules; queued, running and
+  paused jobs are never touched.
 
 A job already queued, running or paused for the same program and target is skipped,
 so a second click doesn't run subfinder twice. When a run finishes, the
@@ -336,7 +371,11 @@ runs could overwrite httpx's own index when they shared a directory.
   for it (`output/response/…`), as text in a dialog, up to 1 MiB of it, with
   **Copy**, **Download** and **Open** buttons for that response, and **←**
   and **→** moving through the responses on the page (with **Esc** or
-  **Close** closing it). The
+  **Close** closing it). The dialog also has **Find in response** (plain
+  text or regex, Enter/Shift+Enter for next/previous match, with a match
+  count), a **Wrap lines** toggle, **Copy URL** for a direct link to the
+  stored response and a **Jump to response** list for the page's hosts.
+  The
   Results page's probed-host table does the same, and shows the same
   screenshot thumbnails and hover previews; there its slideshow walks the
   rows on the page.
@@ -415,7 +454,8 @@ including a failed attempt's partial output, is kept in the merged file.
 
 Only the newest **two** runs of a program stay on disk and in HuntDeck
 (`HUNTDECK_KEEP_RUNS`; `0` keeps every run; the worker reads the same variable
-from its own environment). A run leaves two files, `_subs.txt` and
+from its own environment, and a program can override it in HuntDeck). A run
+leaves two files, `_subs.txt` and
 `_subs_httpx.txt`: httpx's CSV, Markdown and JSON copies are removed once the
 run is uploaded. When a run finishes, successfully or not, the worker removes
 both files of older runs. `latest_subs*.txt` and the `output/` directory stay,
@@ -453,20 +493,24 @@ recon pages or terminal API.
 
 ## Where to see the results
 
-- **Recon** (`/recon`): the worker's state, its output directory, queued and
+- **Recon** (`/recon`): the worker's state, its output directory, links to
+  **Changes** and **Cleanup preview**, queued and
   past jobs with status and result count (it previews five jobs, with a
   **Show all** arrow for the rest of the page), and the program picker (it
   previews five programs, with a **Show all** arrow for the rest of the
-  page).
+  page). **Recon changes** (`/recon/changes`) lists recorded new, changed and
+  gone findings and hosts, filtered by kind and text.
 - **A job** (`/recon/<id>`): its targets, timestamps, the files the worker
   saved (subfinder's and httpx's probe), the **Terminal** panel described
   above, and a **Results** panel whose
   **Subdomain** and **HTTP probe** tabs switch between what subfinder found
   and the probe table, each previewing five rows with a **Show all** arrow,
   and a plain-text download for each.
-- **A program's Subdomains tab**: every subdomain found for the program,
-  across runs, when each was first and last seen, and the runs themselves. It
-  also offers **Download all .txt**.
+- **A program's Subdomains tab**: an overview (live hosts, findings, changes
+  and top technologies), current probed hosts, recent changes, per-program
+  rescan schedule and retention controls, every subdomain found for the
+  program across runs with when each was first and last seen, and the runs
+  themselves. It also offers **Download all .txt**.
 - **Results** (`/results`): every program's subdomains in one list, and every
   host each program's newest HTTP probe tried (failed attempts marked
   `FAILED`), behind **Subdomains** and
@@ -479,7 +523,12 @@ recon pages or terminal API.
 - **API**: `GET /api/v1/recon/jobs`, `GET /api/v1/recon/jobs/{id}`,
   `POST /api/v1/recon/jobs` (queue), `GET /api/v1/recon/jobs/{id}/logs`
   (a job's terminal lines after an `after` cursor, with `limit`, `has_more`
-  and `next`), and the worker's `POST /api/v1/recon/logs` (report terminal
+  and `next`), `GET /api/v1/recon/changes` (filter by `program`, `kind`, `q`,
+  `since`, `limit`, `offset`), `GET /api/v1/recon/schedules`,
+  `GET /api/v1/recon/programs/{platform}/{handle}`,
+  `POST /api/v1/recon/programs/{platform}/{handle}/schedule` and
+  `POST /api/v1/recon/programs/{platform}/{handle}/retention`, and the
+  worker's `POST /api/v1/recon/logs` (report terminal
   lines), `POST /api/v1/recon/jobs/claim`, `…/jobs/release` (return a paused
   batch's other running jobs to the queue), `…/{id}/complete`, `…/{id}/fail`,
   `POST /api/v1/recon/worker` (heartbeat, whose `paused_jobs` list names the

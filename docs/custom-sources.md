@@ -51,6 +51,24 @@ There are two other ways to add programs:
 Write the file atomically: write `inspectiv.json.tmp`, then rename it over
 `inspectiv.json`. HuntDeck then never reads a half-written document.
 
+Before the first poll, or after changing your script, test the document with
+**Test now** on `/sources` or `huntdeck sources test inspectiv`. Errors shown
+there or in Settings › Polling have URLs and absolute paths replaced with
+`[address]` and `[path]`.
+
+## Testing a source
+
+The **Custom sources** page (`/sources`) lists every configured source, its
+recent check history and a **Test now** button. A test reads the document once
+without polling or storing anything, reports whether it is valid and how many
+programs it lists, and records the result. The same check is available from
+the API (`GET /api/v1/sources`, `POST /api/v1/sources/{name}/test`) and the
+CLI (`huntdeck sources test [NAME] [--timeout 30s]`). A failure returns HTTP
+422 in the API and a non-zero exit in the CLI. Error text is sanitised before
+storage or display: URLs become `[address]`, absolute paths become `[path]`,
+and the configured source location is never exposed. A read-only copy does
+not serve the page or allow tests.
+
 ## The document
 
 ```json
@@ -111,7 +129,8 @@ Limits:
 
 A document with any mistake (bad JSON, a missing name, a handle listed
 twice, …) is refused whole, and the poll fails with the reason in
-Settings › Polling. Nothing stored changes until a good one arrives.
+Settings › Polling. Nothing stored changes until a good one arrives. The
+error is sanitised as above before it is stored.
 
 ## A minimal script
 

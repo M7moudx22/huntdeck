@@ -28,6 +28,8 @@ Commands:
   match HOST   Show which programs cover a host, IP or URL
   match -      Read hosts from stdin, print the in-scope ones   [-all]
   score        Recompute HuntScores now and list the best   [-n 25]
+  doctor       Check storage, counts, configuration and recon workers  [--json]
+  sources test Test configured custom source documents   [NAME] [--timeout 30s]
   status       Show what is stored and recent polls
   changes      Show recent changes                [--since 24h] [--limit 200]
   reports      Read your own reports from the platforms now [--platform h1]
@@ -54,6 +56,8 @@ var commands = map[string]command{
 	"match":       matchCmd,
 	"stats":       statsFetchCmd,
 	"score":       scoreCmd,
+	"doctor":      doctorCmd,
+	"sources":     sourcesCmd,
 	"status":      statusCmd,
 	"changes":     changesCmd,
 	"seed":        seedCmd,

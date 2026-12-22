@@ -70,6 +70,8 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
       <input type="hidden" name="parallel" value="25">
       <button type="submit" class="button" data-recon-control-button="run"{{if not .Queueable}} disabled{{end}}><svg class="i"><use href="#i-search"/></svg>Run all programs</button>
     </form>
+    <a class="button secondary small" href="/recon/changes">Changes</a>
+    <a class="button secondary small" href="/recon/cleanup">Cleanup preview</a>
     <span class="grow"></span>
     <form method="post" action="/recon/purge" data-confirm="Ask the worker to delete every saved screenshot and response? Job rows, results and findings stay in HuntDeck; this only removes the files on the worker's disk.">
       <button type="submit" class="button danger" data-recon-control-button="purge"{{if .PurgePending}} disabled{{end}}><svg class="i"><use href="#i-x"/></svg>Delete saved files</button>
@@ -80,6 +82,20 @@ HUNTDECK_URL=http://127.0.0.1:8080 python3 scripts/subfinder-worker.py</code></p
     {{end}}
   </div>
   <p class="muted small recon-note">Pause all holds every queued and running job and stops the worker's current work; Resume all puts paused and canceled jobs back in the queue. Stop all cancels what is waiting, running or paused and stops the worker; Resume all starts it again with the canceled jobs. Run all programs makes one whole-program job per program with something in scope, resumes the queue and hands the worker 25 programs at a time until the list is done; clicking it again while the list is queued changes the pace without losing finished runs. Delete saved files is carried out by the worker (HuntDeck mounts its output read-only), so it happens when the worker next checks in. Queueing a program also resumes a stopped queue.</p>
+</section>
+
+<section class="panel">
+  <details>
+    <summary class="button secondary">Scan domains</summary>
+    <form method="post" action="/recon/domains" class="recon-lede">
+      <p>Enumerate subdomains and HTTP-probe the domains and discovered hosts. This creates a private local program for the results; platform scope is not checked.</p>
+      <p><label>Directory name <input type="text" name="directory" required maxlength="60" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="acme-recon"></label></p>
+      <p class="muted small">Saved under <code>&lt;worker output&gt;/independent/&lt;directory name&gt;/</code>. Use an unused name. Queue the resulting program again to repeat a scan.</p>
+      <p><label>Domains (one per line, or separated by commas)<br><textarea name="domains" rows="6" required maxlength="60000" placeholder="example.com&#10;example.net"></textarea></label></p>
+      <p><label><input type="checkbox" name="authorized" value="1" required> I am authorized to enumerate and HTTP-probe these domains and their subdomains.</label></p>
+      <button type="submit" class="button">Enumerate and probe</button>
+    </form>
+  </details>
 </section>
 
 <section class="panel ptable"{{if .Jobs}} data-recon-live{{end}}>

@@ -75,7 +75,12 @@ What HuntDeck reads from each platform, and how.
   refused password isn't retried before a restart.
 - **YesWeHack** uses the API its website uses (`api.yeswehack.com`), logging in
   with your email, password and authenticator code like the website does.
-  Unofficial in the same way as Bugcrowd.
+  Unofficial in the same way as Bugcrowd. With a login or pasted token it
+  also reads your own reports: the paginated hunter reports listing, each
+  changed report's detail and its logs for state changes and bounty awards.
+  When no bounty log exists, the report's reward is used as a payment. Only
+  summary fields are kept; report text, messages and attachments are never
+  stored.
 - **Your own reports** are read in polls, at most once an hour (Settings ›
   Polling switches them off per platform). HackerOne: the Hacker API's list
   of your reports (100 a page), a report's activities when it changed, and
@@ -101,15 +106,19 @@ What HuntDeck reads from each platform, and how.
   the logged-in web app's submissions (so they need `IT_EMAIL` and
   `IT_PASSWORD`), a submission when it changed, and with the API token your
   payouts' dates. At most 100 reports' details a poll, so a long history is
-  read over the first few. Only titles, states, severities, dates, who spoke
-  last, the number of comments and payments are kept; never the write-up or
-  what anyone wrote. YesWeHack reports aren't read yet: add them by hand.
+  read over the first few. YesWeHack: the hunter reports listing, a changed
+  report's detail and its logs, using the login or token; its reward is a
+  payment fallback when no bounty log is present. Only titles, states,
+  severities, dates, who spoke last, the number of comments and payments are
+  kept; never the write-up, messages, attachments or what anyone wrote.
 - **Other platforms** (Inspectiv, HackenProof, a company's own portal…) can be
   added as custom sources: a script of yours reads the platform and writes a
   JSON document, which HuntDeck polls (`HUNTDECK_SOURCES`;
   [custom sources](custom-sources.md)). How the script reads the
   platform, and whether its terms allow it, is up to you; HuntDeck only reads
-  the document. To build a full client instead, see
+  the document. `/sources`, the API and `huntdeck sources test` validate a
+  document without polling and keep a check history, with URLs and absolute
+  paths sanitised out of errors. To build a full client instead, see
   [adding a platform](adding-a-platform.md).
 - **The public starter seed** holds only what each platform shows anyone
   without signing in (a signed-out seed: programs that are and always were

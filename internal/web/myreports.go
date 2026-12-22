@@ -76,21 +76,24 @@ func inReportGroup(r store.MyReport, group string, now time.Time, quiet time.Dur
 // the page, its CSV and the API read them alike. Platform, state,
 // severity and year take several values, comma-separated; status one.
 type reportQuery struct {
-	group                          string
-	platforms, states, sevs, years []string
-	search                         string
-	program                        int64 // a program page's "All" link
-	zone                           *time.Location
-	now                            time.Time
-	quiet                          time.Duration // gone quiet after
+	group                                string
+	platforms, states, sevs, years, tags []string
+	followups, reminders                 []string // set/overdue/none and open/due/none
+	search                               string
+	program                              int64 // a program page's "All" link
+	zone                                 *time.Location
+	now                                  time.Time
+	quiet                                time.Duration // gone quiet after
 }
 
 // reportQueryFrom reads the filters; status falls back to def ("open" on
 // the page, "" (all) in the API), and "all" is every report.
 func reportQueryFrom(q url.Values, def string, zone *time.Location, now time.Time, quiet time.Duration) reportQuery {
 	f := reportQuery{group: q.Get("status"), platforms: listParam(q, "platform"), states: listParam(q, "state"),
-		sevs: listParam(q, "severity"), years: listParam(q, "year"), search: strings.ToLower(strings.TrimSpace(q.Get("q"))),
-		zone: zone, now: now, quiet: quiet}
+		sevs: listParam(q, "severity"), years: listParam(q, "year"), tags: reportTagParam(q, "tag"),
+		followups: listParam(q, "followup"), reminders: listParam(q, "reminder"),
+		search: strings.ToLower(strings.TrimSpace(q.Get("q"))),
+		zone:   zone, now: now, quiet: quiet}
 	if f.group == "" {
 		f.group = def
 	}
@@ -112,6 +115,46 @@ func listParam(q url.Values, key string) []string {
 	return out
 }
 
+// reportTagParam reads a comma-separated tag filter, normalising each tag
+// the way tags are stored.
+func reportTagParam(q url.Values, key string) []string {
+	var out []string
+	for _, v := range listParam(q, key) {
+		if t := store.ReportTag(v); t != "" && !slices.Contains(out, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// reportHasFollowUp says whether rep's follow-up is set and, for
+// "overdue", past due.
+func reportHasFollowUp(rep store.MyReport, key string, now time.Time) bool {
+	switch key {
+	case "set":
+		return rep.FollowUpAt != nil
+	case "overdue":
+		return rep.FollowUpAt != nil && rep.FollowUpAt.Before(now)
+	case "none":
+		return rep.FollowUpAt == nil
+	}
+	return true
+}
+
+// reportHasReminder says whether rep has an open reminder, and for "due"
+// one that is due now.
+func reportHasReminder(rep store.MyReport, key string, now time.Time) bool {
+	switch key {
+	case "open":
+		return len(rep.Reminders) > 0
+	case "due":
+		return slices.ContainsFunc(rep.Reminders, func(m store.MyReportReminder) bool { return !m.DueAt.After(now) })
+	case "none":
+		return len(rep.Reminders) == 0
+	}
+	return true
+}
+
 // match reports whether rep passes every filter but skip's (a rail
 // group counts its choices without its own filter).
 func (f reportQuery) match(rep store.MyReport, skip string) bool {
@@ -126,6 +169,9 @@ func (f reportQuery) match(rep store.MyReport, skip string) bool {
 	case skip != "state" && len(f.states) > 0 && !slices.Contains(f.states, rep.State):
 	case skip != "severity" && len(f.sevs) > 0 && !slices.Contains(f.sevs, sev):
 	case skip != "year" && len(f.years) > 0 && !slices.Contains(f.years, strconv.Itoa(rep.SubmittedAt.In(f.zone).Year())):
+	case skip != "tag" && len(f.tags) > 0 && !slices.ContainsFunc(f.tags, func(t string) bool { return slices.Contains(rep.Tags, t) }):
+	case skip != "followup" && len(f.followups) > 0 && !slices.ContainsFunc(f.followups, func(k string) bool { return reportHasFollowUp(rep, k, f.now) }):
+	case skip != "reminder" && len(f.reminders) > 0 && !slices.ContainsFunc(f.reminders, func(k string) bool { return reportHasReminder(rep, k, f.now) }):
 	case f.search != "" && !strings.Contains(strings.ToLower(rep.Title+" "+rep.ProgramName+" "+rep.ProgramHandle), f.search):
 	default:
 		return true
@@ -317,8 +363,51 @@ func (s *server) myReports(w http.ResponseWriter, r *http.Request) {
 		yearOpts = append(yearOpts, multiOption(lq, ys, "Submitted in "+ys, "year", ys, f.years, yearKeys,
 			count("year", func(rep store.MyReport) bool { return strconv.Itoa(rep.SubmittedAt.In(s.shownZone()).Year()) == ys })))
 	}
+	var tagKeys []string
+	for _, rep := range all {
+		for _, t := range rep.Tags {
+			if !slices.Contains(tagKeys, t) {
+				tagKeys = append(tagKeys, t)
+			}
+		}
+	}
+	slices.Sort(tagKeys)
+	var tagOpts []railOption
+	for _, t := range tagKeys {
+		n := count("tag", func(rep store.MyReport) bool { return slices.Contains(rep.Tags, t) })
+		if n > 0 || slices.Contains(f.tags, t) {
+			tagOpts = append(tagOpts, multiOption(lq, t, "Tagged "+t, "tag", t, f.tags, tagKeys, n))
+		}
+	}
+	followChoices := []struct{ key, label, title string }{
+		{"set", "Scheduled", "Reports with a follow-up date set"},
+		{"overdue", "Overdue", "Reports whose follow-up date has passed"},
+		{"none", "None", "Reports with no follow-up date"},
+	}
+	var followOpts []railOption
+	for _, c := range followChoices {
+		n := count("followup", func(rep store.MyReport) bool { return reportHasFollowUp(rep, c.key, now) })
+		if n > 0 || slices.Contains(f.followups, c.key) {
+			followOpts = append(followOpts, multiOption(lq, c.label, c.title, "followup", c.key, f.followups,
+				[]string{"set", "overdue", "none"}, n))
+		}
+	}
+	reminderChoices := []struct{ key, label, title string }{
+		{"open", "Open", "Reports with an open reminder"},
+		{"due", "Due", "Reports with a reminder due now"},
+		{"none", "None", "Reports with no open reminder"},
+	}
+	var reminderOpts []railOption
+	for _, c := range reminderChoices {
+		n := count("reminder", func(rep store.MyReport) bool { return reportHasReminder(rep, c.key, now) })
+		if n > 0 || slices.Contains(f.reminders, c.key) {
+			reminderOpts = append(reminderOpts, multiOption(lq, c.label, c.title, "reminder", c.key, f.reminders,
+				[]string{"open", "due", "none"}, n))
+		}
+	}
 	groups := []railGroup{{Title: "Status", Options: statusOpts}, {Title: "Platform", Options: platOpts},
-		{Title: "State", Options: stateOpts}, {Title: "Severity", Options: sevOpts}, {Title: "Submitted", Options: yearOpts}}
+		{Title: "State", Options: stateOpts}, {Title: "Severity", Options: sevOpts}, {Title: "Submitted", Options: yearOpts},
+		{Title: "Tag", Options: tagOpts}, {Title: "Follow-up", Options: followOpts}, {Title: "Reminder", Options: reminderOpts}}
 	v.RailView = railView{Path: "/reports", Search: q.Get("q"), Placeholder: "Title or program", Label: "Search your reports",
 		Hidden: hiddenParams(q, "q", "page"), Views: newMyViews("/reports", reportViewKeys, reportColumns.Name),
 		Groups: append([]railGroup{reportViewGroup(q)}, groups...)}
@@ -392,6 +481,18 @@ func sortReports(rs []store.MyReport, key string, reverse bool) {
 			return strings.Compare(strings.ToLower(a.ProgramName), strings.ToLower(b.ProgramName))
 		},
 		"state": func(a, b store.MyReport) int { return cmp.Compare(stateOrder(a.State), stateOrder(b.State)) },
+		"tag": func(a, b store.MyReport) int {
+			if len(a.Tags) == 0 || len(b.Tags) == 0 {
+				return cmp.Compare(len(b.Tags), len(a.Tags))
+			}
+			return strings.Compare(strings.Join(a.Tags, ","), strings.Join(b.Tags, ","))
+		},
+		"followup": func(a, b store.MyReport) int {
+			return compareTimePtr(a.FollowUpAt, b.FollowUpAt)
+		},
+		"reminder": func(a, b store.MyReport) int {
+			return compareTimePtr(nextReminder(a), nextReminder(b))
+		},
 	}
 	f, ok := by[key]
 	if !ok {
@@ -407,6 +508,27 @@ func sortReports(rs []store.MyReport, key string, reverse bool) {
 		}
 		return c
 	})
+}
+
+// compareTimePtr orders two optional times, the one not set last.
+func compareTimePtr(a, b *time.Time) int {
+	switch {
+	case a == nil && b == nil:
+		return 0
+	case a == nil:
+		return 1
+	case b == nil:
+		return -1
+	}
+	return a.Compare(*b)
+}
+
+// nextReminder is a report's earliest open reminder, nil when it has none.
+func nextReminder(r store.MyReport) *time.Time {
+	if len(r.Reminders) == 0 {
+		return nil
+	}
+	return &r.Reminders[0].DueAt
 }
 
 func stateOrder(s string) int {

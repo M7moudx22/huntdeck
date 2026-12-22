@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/mdpsec/huntdeck/internal/db"
+	"github.com/mdpsec/huntdeck/internal/platform"
 )
 
 // Every table and column is either copied into seeds or left out on
@@ -143,6 +144,9 @@ func TestSeedExportImport(t *testing.T) {
 
 	migs, err := db.Migrations()
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.AddManualScope(ctx, 1, platform.ScopeEntry{Identifier: "local.example.net", AssetType: "domain", InScope: true}); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"seed.db", "seed.db.gz"} {

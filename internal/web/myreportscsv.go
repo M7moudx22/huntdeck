@@ -51,6 +51,15 @@ var reportCSVColumns = []struct {
 	{"closed", []string{"closed"}, func(r store.MyReport, z *time.Location) []string {
 		return []string{csvDate(r.ClosedAt, z)}
 	}},
+	{"followup", []string{"follow_up"}, func(r store.MyReport, z *time.Location) []string {
+		return []string{csvDate(r.FollowUpAt, z)}
+	}},
+	{"tag", []string{"tags"}, func(r store.MyReport, _ *time.Location) []string {
+		return []string{strings.Join(r.Tags, ", ")}
+	}},
+	{"reminder", []string{"next_reminder"}, func(r store.MyReport, z *time.Location) []string {
+		return []string{csvDate(nextReminder(r), z)}
+	}},
 }
 
 func csvDate(t *time.Time, zone *time.Location) string {

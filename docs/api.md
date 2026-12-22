@@ -50,10 +50,20 @@ subfinder -d example.com -silent | curl -s --data-binary @- "http://127.0.0.1:80
 curl -s -X POST http://127.0.0.1:8080/api/v1/recon/jobs -d '{"program":"hackerone/acme"}'   # queue a program's recon
 curl -s "http://127.0.0.1:8080/api/v1/recon/jobs?status=queued"   # what a worker can take
 curl -s "http://127.0.0.1:8080/api/v1/recon/jobs/1/logs?after=0"   # a run's stored terminal lines
+curl -s "http://127.0.0.1:8080/api/v1/recon/changes?kind=new&limit=50"   # new, changed and gone hosts
+curl -s "http://127.0.0.1:8080/api/v1/recon/schedules"   # per-program rescan schedules
+curl -s "http://127.0.0.1:8080/api/v1/recon/programs/hackerone/acme"   # hosts, changes, schedule and retention
 curl -s "http://127.0.0.1:8080/api/v1/results"   # every subdomain found, one per line
 curl -s "http://127.0.0.1:8080/api/v1/results_httprobe"   # every host the newest probe tried (failed marked FAILED)
 curl -s "http://127.0.0.1:8080/api/v1/reports?status=you"     # your reports waiting on your reply
 curl -s "http://127.0.0.1:8080/api/v1/reports/analytics?range=year"   # your numbers this year
+curl -s "http://127.0.0.1:8080/api/v1/search?q=acme"   # universal search suggestions
+curl -s "http://127.0.0.1:8080/api/v1/views?page=/programs"   # server-side saved views
+curl -s "http://127.0.0.1:8080/api/v1/portability/export"   # your portable metadata
+curl -s "http://127.0.0.1:8080/api/v1/sources"   # custom source checks (never locations)
+curl -s -X POST "http://127.0.0.1:8080/api/v1/sources/inspectiv/test"   # validate a source now
+curl -s "http://127.0.0.1:8080/api/v1/diagnostics"   # counts and sizes, no secrets
+curl -s "http://127.0.0.1:8080/metrics"   # the same counts as Prometheus gauges
 curl -s "http://127.0.0.1:8080/api/v1/status"
 curl -s -X POST "http://127.0.0.1:8080/api/v1/poll/hackerone?mode=quick"
 ```
@@ -157,8 +167,50 @@ included; no platform shows another hunter's bounty. A Bugcrowd report has
 `/api/v1/reports/analytics` is the Analytics page as numbers (`range`, or
 `from` and `to` months); `duplicate_originals` counts the range's
 duplicates by how their originals compare, in all, by platform and by the
-severity you submitted. They hold titles and states only, never write-ups
-or comments.
+severity you submitted. It also carries logged effort: `effort_minutes`,
+`effort_reports`, `effort_earned` and `earned_per_hour`. Reports include
+your private workflow metadata (`tags`, `follow_up_at`, `effort_minutes`)
+alongside the platform fields; notes and reminders stay on the report page.
+They hold titles and states only, never write-ups or comments. YesWeHack
+reports and payments are read with the YesWeHack login or token; a report's
+reward is used as a payment when no bounty log exists.
+
+**Recon changes and schedules.** `/api/v1/recon/changes` lists recorded host
+and finding changes (`kind=new|changed|gone`, `program=platform/handle`,
+`q`, `since`, `limit`, `offset`, each with `total`). A URL-only scheme or
+trailing-slash change is not recorded; a moved redirect is reported as
+`location`. `/api/v1/recon/schedules` lists programs with a schedule;
+`/api/v1/recon/programs/{platform}/{handle}` returns a program's recon
+overview, current hosts, recent changes, schedule and retention.
+`POST /api/v1/recon/programs/{platform}/{handle}/schedule` takes
+`{"enabled": true, "interval_minutes": 43200}` (15 to 5256000 minutes) and
+`POST …/retention` takes `{"keep_runs": 5}` (`0` uses the global default).
+All recon endpoints are refused on a read-only copy.
+
+**Search, views, portability and diagnostics.** `/api/v1/search?q=` returns
+program, report, mail, page and scope-check hits (`more` links to
+`/search/all`); a read-only copy omits report and mail hits. `/api/v1/views`
+lists server-side saved views (`page` filter), `POST /api/v1/views` saves
+one from form fields `name`, `page` and `query`, and
+`POST /api/v1/views/{id}/delete` removes it. `/api/v1/portability/export`
+returns the portable metadata document and `/api/v1/portability/import`
+accepts one; the import result reports `views`, `tags`, `report_tags`,
+`addresses`, `flags`, `presets`, `reports`, `notes`, `reminders` and
+`skipped`. `/api/v1/diagnostics` returns counts and sizes only (never
+credentials, settings, program names or report contents); `/metrics` exposes
+the same gauges in Prometheus text format.
+
+**Custom sources.** `GET /api/v1/sources` lists configured sources with
+their recent checks (`ok`, `programs`, `error`, `checked_at`) and
+`POST /api/v1/sources/{name}/test` validates one without polling, returning
+`{ok, programs, error, checked_at}` with HTTP 422 on failure. Source
+locations are never returned, and stored error text replaces URLs with
+`[address]` and absolute paths with `[path]`.
+
+**Read-only copies.** A read-only HuntDeck refuses state-changing requests
+(except `POST /api/v1/match`) and hides private or user-data routes such as
+recon, results, reports, mail, invites, credentials, views, portability and
+custom sources; diagnostics and metrics still answer with counts and sizes.
 
 Target filters: `kind` (wildcards, domains, urls, ips, cidrs, `roots` for
 root domains, `all`, or an asset type such as apps, android, ios or hardware), `scope=out`,
@@ -210,6 +262,8 @@ huntdeck poll --limit 20              # poll now (only the first 20 programs)
 huntdeck poll --platform bc --refetch-scope   # download every scope now, even unchanged ones
 huntdeck stats security               # fetch a HackerOne program's stats now (--platform for others)
 huntdeck reports --platform h1        # read your own reports now (prints counts, never titles)
+huntdeck doctor [--json]              # version, storage, counts, configured platforms and workers
+huntdeck sources test [NAME]          # validate custom source documents without polling (--timeout 30s)
 huntdeck seed export /data/seed-out.db.gz   # public programs' data, for a new install to start from
 huntdeck seed import /data/seed.db.gz       # load one into a new, empty install
 ```
@@ -221,3 +275,11 @@ docker compose exec -T huntdeck /huntdeck export wildcards | sed 's/^\*\.//' | s
 Exports skip paused and closed programs unless you pass `--include-paused`.
 A wildcard `*.example.com` covers subdomains, not `example.com` itself. Always
 check the program's rules before testing.
+
+`huntdeck doctor` prints the version, database path and size, schema version,
+whether the data directory is writable, configured platform and custom-source
+names, stored counts and recon workers (it exits non-zero when the data
+directory isn't writable); `--json` prints the same snapshot for scripts.
+`huntdeck sources test` reads each configured custom source (or the one named)
+with a bounded timeout, records the result in its check history and prints
+whether it was valid and how many programs it listed; errors are sanitised.

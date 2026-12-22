@@ -1,0 +1,14 @@
+{
+  "id": 9002,
+  "local_id": "ACME-BBBB2222",
+  "title": "IDOR in the customer portal",
+  "scope": "portal.example.com",
+  "program": {"title": "Acme Bug Bounty", "slug": "acme-bug-bounty"},
+  "status": {"workflow_state": "under_review"},
+  "cvss": {"criticity": "M", "score": 5.0},
+  "reward": 120,
+  "currency": "EUR",
+  "created_at": "2026-10-05T09:00:00Z",
+  "changed_at": "2026-10-06T09:00:00Z",
+  "description": "NEVER keep this report body either"
+}

@@ -32,17 +32,24 @@
       <option value="">Every domain</option>
       {{range .Domains}}<option value="{{.}}"{{if eq . $.Data.Domain}} selected{{end}}>{{.}}</option>{{end}}
     </select>{{end}}
+    {{if .Labels}}<select name="label" aria-label="Your label">
+      <option value="">Every label</option>
+      {{range .Labels}}<option value="{{.Name}}"{{if eq .Name $.Data.Label}} selected{{end}}>{{.Name}} ({{.Count}})</option>{{end}}
+    </select>{{end}}
+    <label class="check mstar-filter" title="Only messages you starred"><input type="checkbox" name="star" value="1"{{if .Starred}} checked{{end}}> Starred</label>
     {{with .To}}<input type="hidden" name="to" value="{{.}}">{{end}}
     {{if ne .Size 30}}<input type="hidden" name="n" value="{{.Size}}">{{end}}
     {{with .NL}}<input type="hidden" name="nl" value="{{.}}">{{end}}
     <button type="submit" class="small">Show</button>
     {{with .To}}<a class="pill" href="{{$.Data.FilterOn "to" ""}}" title="Show every address">to {{.}} <span aria-hidden="true">×</span></a>{{end}}
+    {{with .Label}}<a class="pill" href="{{$.Data.FilterOn "label" ""}}" title="Clear the label filter">label {{.}} <span aria-hidden="true">×</span></a>{{end}}
+    {{if .Starred}}<a class="pill" href="{{$.Data.FilterOn "star" ""}}" title="Show every message">starred <span aria-hidden="true">×</span></a>{{end}}
     <span class="what">newest first{{with .Total}} · {{num .}} {{if eq $.Data.NL "only"}}newsletters{{else}}messages{{end}}{{end}}</span>
     <a class="button secondary small mrefresh" href="{{.Here}}" title="Ask HuntMail for new mail: the page doesn't check by itself, so it costs nothing until you do"><svg class="i"><use href="#i-refresh"/></svg> Refresh</a>
   </form>
   {{with .Problem}}<div class="empty-state err">{{.}}</div>{{end}}
   {{if .Rows}}{{template "mail-table" .Table}}
-  {{else if not .Problem}}<div class="empty-state">{{if eq .NL "only"}}No newsletters{{if or .Q .To .Program .Domain}} match{{end}}. <a class="link" href="{{.FilterOn "nl" ""}}">Show the rest of the mail</a>{{else if or .Q .To .Program .Domain}}No mail matches. <a class="link" href="/email">Show all mail</a>{{else}}No mail yet. Make an address on a program's Email tab, or use any address on your HuntMail domain.{{end}}</div>{{end}}
+  {{else if not .Problem}}<div class="empty-state">{{if eq .NL "only"}}No newsletters{{if or .Q .To .Program .Domain .Label .Starred}} match{{end}}. <a class="link" href="{{.FilterOn "nl" ""}}">Show the rest of the mail</a>{{else if or .Q .To .Program .Domain .Label .Starred}}No mail matches{{if or .Label .Starred}} on the newest 200 messages{{end}}. <a class="link" href="/email">Show all mail</a>{{else}}No mail yet. Make an address on a program's Email tab, or use any address on your HuntMail domain.{{end}}</div>{{end}}
   {{if and .Rows (or .NextURL .PrevURL (ne .Size 30))}}<nav class="pager mpager" aria-label="Pages">
     <span>{{num .From}}–{{num .Last}}{{with .Total}} of {{num .}}{{end}} · page {{.Page}}
       <span class="mp-size">· show {{range $i, $n := .Sizes}}{{if $i}} / {{end}}{{if eq $n $.Data.Size}}<b>{{$n}}</b>{{else}}<a class="link" href="{{$.Data.SizeURL $n}}">{{$n}}</a>{{end}}{{end}}</span></span>

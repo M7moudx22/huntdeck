@@ -1,0 +1,28 @@
+{{define "content"}}{{with .Data}}
+<h1 class="m-heading">Saved views</h1>
+<p class="muted">Views saved here live on the server and follow you between browsers. Views saved in a browser (My views) stay local until you export them. <a class="link" href="/settings/portability">Export and import</a> moves them too.</p>
+<section class="panel">
+  <div class="panel-head"><h2>Save a view</h2><span class="aside">filters and sort, as a page's address has them</span></div>
+  <form method="post" action="/views" class="panel-body wfform">
+    <label><span>Name</span><input type="text" name="name" maxlength="60" required placeholder="e.g. Open bounties"></label>
+    <label><span>Page</span><input type="text" name="page" maxlength="120" required placeholder="/programs"></label>
+    <label><span>Query</span><input type="text" name="query" maxlength="4000" placeholder="q=acme&amp;sort=huntscore"></label>
+    <button type="submit" class="button small">Save view</button>
+  </form>
+</section>
+<section class="panel">
+  <div class="panel-head"><h2>Your views <span class="count">{{len .Views}}</span></h2></div>
+  {{if .Views}}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Page</th><th>Query</th><th>Saved</th><th></th></tr></thead>
+    <tbody>{{range .Views}}<tr>
+      <td>{{.Name}}</td>
+      <td><a class="link" href="{{.Page}}{{with .Query}}?{{.}}{{end}}">{{.Page}}</a></td>
+      <td class="muted small">{{or .Query "—"}}</td>
+      <td><span title="{{datetime .CreatedAt}}">{{ago .CreatedAt}}</span></td>
+      <td class="c-side"><form method="post" action="/views/{{.ID}}/delete" class="inline" data-confirm="Delete this view?"><button class="link danger small" type="submit">Delete</button></form></td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<div class="empty-state small">No server-side views yet. Fill the form above to save one.</div>{{end}}
+</section>
+{{end}}{{end}}

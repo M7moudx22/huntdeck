@@ -15,20 +15,40 @@ import (
 type channelForm struct {
 	ID        int64
 	Kind      string
+	Provider  string // webhook provider: generic, slack, ntfy or pushover
 	Name      string
 	ChatID    string // Telegram's isn't secret, so it's shown
+	User      string // Pushover's user key, also shown
 	HasSecret bool   // a webhook secret is set
+	HasToken  bool   // a Telegram/Pushover token is saved
 	Where     string // the saved address, masked
 	Rules     notify.Rules
 	Enabled   bool
 	Instant   bool
 	DigestAt  string
+	QuietFrom string
+	QuietTo   string
 	Error     string
 	Flash     string
 	Groups    []eventGroup
 	Platforms []string
 	Timezone  string
 	Preview   previewView
+	Presets   []store.NotifyPreset
+	Preset    int64 // preset loaded into the form, if any
+}
+
+// Providers are the webhook form's provider choices.
+var webhookProviders = []struct{ Key, Label string }{
+	{"generic", "Generic webhook"}, {"slack", "Slack"}, {"ntfy", "ntfy"}, {"pushover", "Pushover"},
+}
+
+func (f channelForm) IsWebhook() bool { return f.Kind == store.NotifyWebhook }
+func (f channelForm) IsProvider(p string) bool {
+	if p == "generic" {
+		return f.Provider == "" || f.Provider == "generic"
+	}
+	return f.Provider == p
 }
 
 // eventGroup is a group of event kinds in the form.
@@ -42,7 +62,15 @@ func (f channelForm) Title() string {
 	if f.ID != 0 {
 		return f.Name
 	}
-	return "Add " + channelKindLabel(f.Kind) + " channel"
+	return "Add " + f.KindLabel() + " channel"
+}
+
+// KindLabel names the kind, including the webhook provider.
+func (f channelForm) KindLabel() string {
+	if f.Kind == store.NotifyWebhook {
+		return notify.ProviderLabel(f.Provider)
+	}
+	return channelKindLabel(f.Kind)
 }
 
 // HasEvent and HasPlatform report whether the form has an event or
@@ -62,7 +90,14 @@ func (f channelForm) TagsText() string    { return strings.Join(f.Rules.Tags, ",
 func (f channelForm) ExcludeText() string { return strings.Join(f.Rules.ExcludeTags, ", ") }
 
 func (s *server) newChannelForm(r *http.Request, kind string) channelForm {
-	f := channelForm{Kind: kind, Rules: notify.DefaultRules(), Enabled: true, Instant: true,
+	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
+	if _, ok := notify.ProviderLabels[provider]; !ok || provider == "" {
+		provider = ""
+	}
+	if kind == store.NotifyWebhook && provider == "" {
+		provider = "generic"
+	}
+	f := channelForm{Kind: kind, Provider: provider, Rules: notify.DefaultRules(), Enabled: true, Instant: true,
 		Platforms: s.platformNames(), Timezone: s.location(r.Context()).String()}
 	for _, k := range notify.EventKinds {
 		if n := len(f.Groups); n == 0 || f.Groups[n-1].Title != k.Group {
@@ -77,7 +112,23 @@ func (s *server) newChannelForm(r *http.Request, kind string) channelForm {
 // newChannel shows an empty form for a kind of channel.
 func (s *server) newChannel(w http.ResponseWriter, r *http.Request) {
 	kind := oneOf(r.URL.Query().Get("kind"), store.NotifyDiscord, store.NotifyTelegram, store.NotifyWebhook)
-	s.renderChannel(w, r, http.StatusOK, s.newChannelForm(r, kind))
+	f := s.newChannelForm(r, kind)
+	if raw := r.URL.Query().Get("preset"); raw != "" {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			if p, err := s.Store.NotifyPreset(r.Context(), id); err == nil {
+				kind = p.Kind
+				if kind != store.NotifyDiscord && kind != store.NotifyTelegram && kind != store.NotifyWebhook {
+					kind = store.NotifyWebhook
+				}
+				f.Kind, f.Provider = kind, p.Provider
+				if kind == store.NotifyWebhook && f.Provider == "" {
+					f.Provider = "generic"
+				}
+				f.Rules, f.Instant, f.DigestAt, f.Preset, f.Name = notify.ParseRules(p.Rules), p.Instant, p.DigestAt, p.ID, ""
+			}
+		}
+	}
+	s.renderChannel(w, r, http.StatusOK, f)
 }
 
 // editChannel shows a channel's form.
@@ -88,8 +139,14 @@ func (s *server) editChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := notify.ParseConfig(c.Config)
 	f := s.newChannelForm(r, c.Kind)
-	f.ID, f.Name, f.ChatID, f.HasSecret, f.Where = c.ID, c.Name, cfg.ChatID, cfg.Secret != "", cfg.Masked(c.Kind)
+	f.Provider = cfg.Provider
+	if c.Kind == store.NotifyWebhook && f.Provider == "" {
+		f.Provider = "generic"
+	}
+	f.ID, f.Name, f.ChatID, f.User, f.HasSecret, f.HasToken, f.Where = c.ID, c.Name, cfg.ChatID, cfg.User,
+		cfg.Secret != "", cfg.Token != "", cfg.Masked(c.Kind)
 	f.Rules, f.Enabled, f.Instant, f.DigestAt = notify.ParseRules(c.Rules), c.Enabled, c.Instant, c.DigestAt
+	f.QuietFrom, f.QuietTo = c.QuietFrom, c.QuietTo
 	s.renderChannel(w, r, http.StatusOK, f)
 }
 
@@ -100,6 +157,10 @@ func (s *server) renderChannel(w http.ResponseWriter, r *http.Request, status in
 		return
 	}
 	f.Preview.Disable = !f.Enabled
+	if f.Presets, err = s.Store.NotifyPresets(r.Context()); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	s.render(w, r, status, "notification", pageData{Title: f.Title() + " · Notifications", Nav: "notifications", Data: f,
 		Flash: f.Flash, FlashErr: f.Error})
 }
@@ -188,13 +249,27 @@ func (s *server) readDraft(w http.ResponseWriter, r *http.Request) (channelDraft
 		d.c.Kind = oneOf(r.PostFormValue("kind"), store.NotifyDiscord, store.NotifyTelegram, store.NotifyWebhook)
 	}
 	f := s.newChannelForm(r, d.c.Kind)
-	f.ID, f.Where, f.HasSecret = d.c.ID, d.cfg.Masked(d.c.Kind), d.cfg.Secret != ""
+	f.ID, f.Where, f.HasSecret, f.HasToken = d.c.ID, d.cfg.Masked(d.c.Kind), d.cfg.Secret != "", d.cfg.Token != ""
+	f.Provider = d.cfg.Provider
+	if d.cfg.Provider == "" && d.c.Kind == store.NotifyWebhook {
+		f.Provider = "generic"
+	}
 
 	form := r.PostForm
 	f.Name = strings.TrimSpace(form.Get("name"))
 	f.Enabled, f.Instant = isTrue(form.Get("enabled")), isTrue(form.Get("instant"))
 	f.DigestAt = strings.TrimSpace(form.Get("digest_at"))
 	f.ChatID = strings.TrimSpace(form.Get("chat_id"))
+	f.User = strings.TrimSpace(form.Get("user"))
+	f.QuietFrom, f.QuietTo = strings.TrimSpace(form.Get("quiet_from")), strings.TrimSpace(form.Get("quiet_to"))
+	if d.c.Kind == store.NotifyWebhook {
+		if p := strings.TrimSpace(form.Get("provider")); p != "" {
+			f.Provider = p
+		}
+		if f.Provider == "" {
+			f.Provider = "generic"
+		}
+	}
 	f.Rules, d.invalid = s.rulesFrom(form)
 	if f.Name == "" || len(f.Name) > 60 {
 		d.invalid = "Give the channel a name of up to 60 characters."
@@ -209,6 +284,13 @@ func (s *server) readDraft(w http.ResponseWriter, r *http.Request) (channelDraft
 	}
 	if err == nil {
 		f.DigestAt = digestAt
+	}
+	quietFrom, quietTo, qerr := notify.ParseQuietHours(f.QuietFrom, f.QuietTo)
+	if d.invalid == "" && qerr != nil {
+		d.invalid = sentence(qerr)
+	}
+	if qerr == nil {
+		f.QuietFrom, f.QuietTo = quietFrom, quietTo
 	}
 
 	// Secrets left blank keep the saved ones.
@@ -226,6 +308,18 @@ func (s *server) readDraft(w http.ResponseWriter, r *http.Request) (channelDraft
 	}
 	if form.Has("chat_id") {
 		d.cfg.ChatID = f.ChatID
+	}
+	if form.Has("user") {
+		d.cfg.User = f.User
+	}
+	if d.c.Kind == store.NotifyWebhook {
+		if f.Provider == "generic" || f.Provider == "" {
+			d.cfg.Provider = ""
+		} else {
+			d.cfg.Provider = f.Provider
+		}
+	} else {
+		d.cfg.Provider = ""
 	}
 	if err := d.cfg.Validate(d.c.Kind); err != nil && d.invalid == "" {
 		d.invalid = sentence(err)
@@ -261,6 +355,10 @@ func (s *server) saveChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	c.Name, c.Config, c.Rules = f.Name, d.cfg.JSON(), f.Rules.JSON()
 	c.Enabled, c.Instant, c.DigestAt = f.Enabled, f.Instant, f.DigestAt
+	c.QuietFrom, c.QuietTo = f.QuietFrom, f.QuietTo
+	if f.Kind != "" {
+		c.Kind = f.Kind
+	}
 	if _, err := s.Store.SaveNotifyChannel(r.Context(), c); err != nil {
 		s.serverError(w, r, err)
 		return

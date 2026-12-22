@@ -54,7 +54,7 @@ func (s *Store) OwnPrograms(ctx context.Context) ([]OwnProgram, error) {
 	}
 	entries, err := s.db.R.QueryContext(ctx, `SELECT e.program_id, e.in_scope, e.asset_type, e.platform_asset_type, e.identifier,
 		e.bounty_eligible, e.max_severity, e.instruction FROM scope_entries e JOIN programs p ON p.id = e.program_id
-		WHERE p.platform = ? AND p.removed_at IS NULL AND e.removed_at IS NULL ORDER BY e.id`, Independent)
+		WHERE p.platform = ? AND p.removed_at IS NULL AND e.removed_at IS NULL AND e.manual = 0 ORDER BY e.id`, Independent)
 	if err != nil {
 		return nil, fmt.Errorf("own programs' scope: %w", err)
 	}

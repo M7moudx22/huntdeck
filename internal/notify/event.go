@@ -47,6 +47,13 @@ const (
 	EventReportWaiting  = "report_waiting"
 	EventReportSeverity = "report_severity"
 	EventReportNew      = "report_new"
+	EventReportReminder = "report_reminder"
+	// New mail in the user's HuntMail inbox, with a code or action link.
+	EventMailNew = "mail_new"
+	// Reconnaissance changes (recon.go).
+	EventReconNew     = "recon_new"
+	EventReconChanged = "recon_changed"
+	EventReconGone    = "recon_gone"
 )
 
 // EventKind describes an event kind for Settings.
@@ -64,7 +71,9 @@ const (
 	GroupOpportunities = "Opportunities" // somewhere new to hunt
 	GroupWatching      = "Watching"      // programs changing in other ways
 	GroupReports       = "Your reports"  // the user's own reports
-	GroupHuntDeck      = "HuntDeck"      // HuntDeck itself
+	GroupConvenience   = "Mail and follow-ups"
+	GroupRecon         = "Recon"    // hosts found, changed or gone
+	GroupHuntDeck      = "HuntDeck" // HuntDeck itself
 )
 
 // EventKinds are the kinds a channel can choose, in display order, group
@@ -88,6 +97,11 @@ var EventKinds = []EventKind{
 	{EventReportWaiting, "Waiting on you", "waiting on you", "A program asked you something on one of your reports", GroupReports, true},
 	{EventReportSeverity, "Report severity changed", "report severities", "Triage rated one of your reports higher or lower", GroupReports, false},
 	{EventReportNew, "New report found", "new reports", "A report you submitted, once HuntDeck has read it", GroupReports, false},
+	{EventReportReminder, "Follow-up due", "follow-up reminders", "A report follow-up reminder you set is due", GroupConvenience, true},
+	{EventMailNew, "New mail with a code or link", "new mail codes", "HuntMail mail with a one-time code or an action link arrives", GroupConvenience, false},
+	{EventReconNew, "New host found", "new recon hosts", "A subdomain or probed host a recon run found for the first time", GroupRecon, true},
+	{EventReconChanged, "Host changed", "recon host changes", "A probed host's status, title, technologies, server, IP, CNAME or location changed", GroupRecon, true},
+	{EventReconGone, "Host gone", "recon hosts gone", "A previously found subdomain or host wasn't in the latest whole-program run", GroupRecon, false},
 	{EventPlatformProblem, "Platform problems", "platform problems", "Polls of a platform failed three times in a row (login broken, say), and when they work again", GroupHuntDeck, true},
 }
 
@@ -110,6 +124,21 @@ type Event struct {
 	Detail      string    `json:"detail,omitempty"`       // a sentence about it
 	ChangeID    int64     `json:"change_id,omitempty"`    // the change with a diff page
 	Report      *Report   `json:"report,omitempty"`       // the user's own report it's about
+	Mail        *Mail     `json:"mail,omitempty"`         // new HuntMail mail, for EventMailNew
+}
+
+// Mail is the safe summary of a new message used in mail notifications:
+// never the body, and only the action link's public address.
+type Mail struct {
+	ID          string    `json:"id"`
+	Subject     string    `json:"subject"`
+	Sender      string    `json:"sender"`
+	To          string    `json:"to"`
+	Code        string    `json:"code,omitempty"`
+	ActionKind  string    `json:"action_kind,omitempty"`
+	ActionURL   string    `json:"action_url,omitempty"`
+	ReceivedAt  time.Time `json:"received_at"`
+	HuntDeckURL string    `json:"huntdeck_url,omitempty"`
 }
 
 // Program is the program an event is about.
@@ -136,6 +165,7 @@ type Asset struct {
 	Bounty      bool   `json:"bounty"`
 	MaxSeverity string `json:"max_severity,omitempty"`
 	NewRoot     bool   `json:"new_root,omitempty"` // a root domain new to the program
+	Note        string `json:"note,omitempty"`     // what changed about it, if anything
 }
 
 // count is how many assets an event is about.

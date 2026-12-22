@@ -39,11 +39,13 @@
 {{with .Feed}}<link rel="alternate" type="application/atom+xml" title="{{$.FeedTitle}}" href="{{.}}">{{end}}
 <script src="{{static "app.js"}}" defer></script>
 <script src="{{static "keys.js"}}" defer></script>
+<script src="{{static "palette.js"}}" defer></script>
 <script src="{{static "watch.js"}}" defer></script>
 <script src="{{static "notes.js"}}" defer></script>
 <script src="{{static "views.js"}}" defer></script>
 </head>
 <body>
+<a class="skip-link" href="#main-content">Skip to content</a>
 <svg class="sprite" aria-hidden="true">
   <symbol id="i-logo" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></symbol>
   <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r=".9"/><circle cx="15" cy="6" r=".9"/><circle cx="9" cy="12" r=".9"/><circle cx="15" cy="12" r=".9"/><circle cx="9" cy="18" r=".9"/><circle cx="15" cy="18" r=".9"/></symbol>
@@ -75,6 +77,8 @@
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5M7 10l5-5 5 5M5 20h14"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/></symbol>
   <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/></symbol>
@@ -112,6 +116,10 @@
       <div class="group">System</div>
       <a href="/methodology"{{if eq .Nav "methodology"}} aria-current="page"{{end}}><svg class="i"><use href="#i-info"/></svg><span class="label">Methodology</span></a>
             <a href="/settings/notifications"{{if eq .Nav "notifications"}} aria-current="page"{{end}}><svg class="i"><use href="#i-bell"/></svg><span class="label">Notifications</span></a>
+      {{if not readOnly}}<a href="/views"{{if eq .Nav "views"}} aria-current="page"{{end}}><svg class="i"><use href="#i-star"/></svg><span class="label">Saved views</span></a>
+      <a class="sub" href="/settings/portability"{{if eq .Nav "portability"}} aria-current="page"{{end}}><svg class="i"><use href="#i-download"/></svg><span class="label">Export &amp; import</span></a>{{end}}
+      <a href="/diagnostics"{{if eq .Nav "diagnostics"}} aria-current="page"{{end}}><svg class="i"><use href="#i-activity"/></svg><span class="label">Diagnostics</span></a>
+      {{if not readOnly}}<a class="sub" href="/sources"{{if eq .Nav "sources"}} aria-current="page"{{end}}><svg class="i"><use href="#i-list"/></svg><span class="label">Custom sources</span></a>{{end}}
       <a href="/api"{{if eq .Nav "api"}} aria-current="page"{{end}}><svg class="i"><use href="#i-code"/></svg><span class="label">API</span></a>
             <a href="/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}><svg class="i"><use href="#i-sliders"/></svg><span class="label">Settings</span></a>
       {{- with .Feedback}}
@@ -124,7 +132,7 @@
       <button type="button" class="side-toggle" data-side-toggle aria-pressed="false" title="Fold the sidebar to its icons" aria-label="Fold the sidebar"><svg class="i"><use href="#i-chev"/></svg></button>
     </div>
   </aside>
-  <main class="content">
+  <main class="content" id="main-content" tabindex="-1">
     <div class="topbar">
       <div class="tb-title">{{block "topbar-title" .}}<h1>{{.Title}}</h1>{{end}}</div>
       <form class="omni" method="get" action="/search" role="search">
@@ -135,6 +143,7 @@
       <div class="tb-right">
         {{- if not .Updated.IsZero}}<span class="updated" title="{{if readOnly}}HuntDeck Public's data was last refreshed from the platforms {{else}}The latest poll finished {{end}}{{datetime .Updated}}">Updated {{ago .Updated}}</span>{{end}}
         {{- block "topbar-actions" .}}{{end}}
+        <button type="button" class="tb-btn tb-palette" data-palette-open title="Search programs, reports, mail and pages (Ctrl/⌘-K)" aria-label="Quick search (Ctrl or Command K)"><svg class="i"><use href="#i-search"/></svg><span class="label">Search</span><kbd>⌘K</kbd></button>
         {{template "theme-menu"}}
       </div>
     </div>

@@ -1,0 +1,10 @@
+{
+  "pagination": {"page": 1, "nb_pages": 1, "nb_results": 5},
+  "items": [
+    {"id": 1, "type": "status", "created_at": "2026-10-02T10:00:00Z", "old_status": "new", "new_status": "under_review"},
+    {"id": 2, "type": "reward", "created_at": "2026-10-05T10:00:00Z", "reward_type": "bounty", "bounty_reward_amount": 500},
+    {"id": 3, "type": "message", "created_at": "2026-10-06T10:00:00Z", "message": "NEVER keep this message", "author": "triager"},
+    {"id": 4, "type": "private_note", "private": true, "created_at": "2026-10-07T10:00:00Z", "old_status": "under_review", "new_status": "spam"},
+    {"id": 5, "type": "status", "created_at": "2026-10-10T12:00:00Z", "old_status": "under_review", "new_status": "resolved"}
+  ]
+}

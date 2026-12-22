@@ -170,6 +170,11 @@ type Deps struct {
 	// visitor's address in (Cloudflare's CF-Connecting-IP), for a read-only
 	// copy's per-visitor limits; "" uses the connection's address.
 	ClientIPHeader string
+	// DBPath is the SQLite file's path, for diagnostics size only.
+	DBPath string
+	// CustomSources are the configured custom source names, with a safe
+	// way to test each one without exposing its location or secrets.
+	CustomSources []CustomSource
 	// Restart restarts the server to apply them; nil where it can't.
 	Restart Restarter
 	// SaveOwn saves the programs added by hand, the whole listing with an
@@ -193,15 +198,17 @@ type server struct {
 	mailDomainList mailDomainCache
 	// mailSetup is the latest HuntMail setup run (mailsetup.go).
 	mailSetup mailSetupState
+	// started is when this handler was built, for uptime.
+	started time.Time
 }
 
 // NewHandler returns the root HTTP handler.
 func NewHandler(d Deps) (http.Handler, error) {
 	if d.ReadOnly { // never anything of the account's, whatever the caller passed
-		d.Accounts, d.Restart, d.Browser, d.VNC, d.DemoSeed, d.WebSyncs, d.MailBundle = nil, nil, nil, nil, nil, nil, nil
+		d.Accounts, d.Restart, d.Browser, d.VNC, d.DemoSeed, d.WebSyncs, d.MailBundle, d.Mail = nil, nil, nil, nil, nil, nil, nil, nil
 		d.TestCredentials = nil
 	}
-	s := &server{Deps: d}
+	s := &server{Deps: d, started: time.Now()}
 	if _, err := fs.Stat(staticFS, "static/og.png"); err == nil {
 		s.ogImage = true
 	}
@@ -253,15 +260,21 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /stats/{platform}", s.statsPlatform)
 	mux.HandleFunc("GET /targets", s.targets)
 	mux.HandleFunc("GET /recon", s.recon)
+	mux.HandleFunc("GET /recon/changes", s.reconChanges)
+	mux.HandleFunc("GET /recon/cleanup", s.reconCleanup)
+	mux.HandleFunc("POST /recon/cleanup", s.reconCleanupRun)
 	mux.HandleFunc("GET /recon/control.json", s.reconControlState)
 	mux.HandleFunc("GET /results", s.results)
 	mux.HandleFunc("POST /recon/start", s.reconStart)
+	mux.HandleFunc("POST /recon/domains", s.reconScanDomains)
 	mux.HandleFunc("POST /recon/stop", s.reconStopAll)
 	mux.HandleFunc("POST /recon/pause", s.reconPauseAll)
 	mux.HandleFunc("POST /recon/resume", s.reconResumeAll)
 	mux.HandleFunc("POST /recon/purge", s.reconPurge)
 	mux.HandleFunc("POST /recon/reset", s.reconReset)
 	mux.HandleFunc("POST /recon/workers/{name}/forget", s.reconForgetWorker)
+	mux.HandleFunc("POST /programs/{platform}/{handle}/recon/schedule", s.reconSaveSchedule)
+	mux.HandleFunc("POST /programs/{platform}/{handle}/recon/retention", s.reconSaveRetention)
 	mux.HandleFunc("GET /recon/{id}", s.reconJob)
 	mux.HandleFunc("GET /recon/{id}/results.txt", s.reconDownload)
 	mux.HandleFunc("GET /recon/{id}/logs.txt", s.reconLogDownload)
@@ -286,7 +299,19 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /reports.csv", s.myReportsCSV)
 	mux.HandleFunc("GET /reports/new", s.newReportForm)
 	mux.HandleFunc("POST /reports/new", s.saveNewReport)
+	mux.HandleFunc("GET /reports/import", s.reportsImportForm)
+	mux.HandleFunc("POST /reports/import", s.reportsImport)
+	mux.HandleFunc("POST /reports/bulk", s.reportsBulk)
+	mux.HandleFunc("GET /reports/export.json", s.reportsExportJSON)
 	mux.HandleFunc("GET /reports/{id}", s.myReport)
+	mux.HandleFunc("POST /reports/{id}/notes", s.reportNoteAdd)
+	mux.HandleFunc("POST /reports/{id}/notes/{note}/edit", s.reportNoteEdit)
+	mux.HandleFunc("POST /reports/{id}/notes/{note}/delete", s.reportNoteDelete)
+	mux.HandleFunc("POST /reports/{id}/tags", s.reportTagsSave)
+	mux.HandleFunc("POST /reports/{id}/workflow", s.reportWorkflowSave)
+	mux.HandleFunc("POST /reports/{id}/reminders", s.reportReminderAdd)
+	mux.HandleFunc("POST /reports/{id}/reminders/{reminder}/done", s.reportReminderDone)
+	mux.HandleFunc("POST /reports/{id}/reminders/{reminder}/delete", s.reportReminderDelete)
 	mux.HandleFunc("GET /reports/{id}/edit", s.editReportForm)
 	mux.HandleFunc("POST /reports/{id}/edit", s.saveReportEdit)
 	mux.HandleFunc("POST /reports/{id}/snooze", s.snoozeReport)
@@ -294,6 +319,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("POST /reports/{id}/reset", s.resetReport)
 	mux.HandleFunc("POST /reports/{id}/delete", s.deleteReport)
 	mux.HandleFunc("GET /email", s.mailInbox)
+	mux.HandleFunc("POST /email/{id}/flag", s.mailFlag)
 	mux.HandleFunc("GET /email/stats", s.mailStats)
 	mux.HandleFunc("GET /email/setup", s.mailSetupPage)
 	mux.HandleFunc("GET /email/setup/status", s.mailSetupStatus)
@@ -307,6 +333,17 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("GET /email/{id}/attachments/{n}", s.mailAttachment)
 	mux.HandleFunc("GET /match", s.match)
 	mux.HandleFunc("GET /search", s.search)
+	mux.HandleFunc("GET /search/all", s.searchAll)
+	mux.HandleFunc("GET /sources", s.sourcesPage)
+	mux.HandleFunc("POST /sources/{name}/test", s.sourceTest)
+	mux.HandleFunc("GET /diagnostics", s.diagnostics)
+	mux.HandleFunc("GET /metrics", s.metrics)
+	mux.HandleFunc("GET /views", s.viewsPage)
+	mux.HandleFunc("POST /views", s.viewsSave)
+	mux.HandleFunc("POST /views/{id}/delete", s.viewsDelete)
+	mux.HandleFunc("GET /settings/portability", s.portabilityPage)
+	mux.HandleFunc("POST /settings/portability/export", s.portabilityExport)
+	mux.HandleFunc("POST /settings/portability/import", s.portabilityImport)
 	mux.HandleFunc("GET /settings", s.settings)
 	mux.HandleFunc("POST /settings/poll", s.pollNow)
 	mux.HandleFunc("POST /settings/platform", s.saveSchedule)
@@ -332,11 +369,15 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("POST /settings/notifications", s.saveChannel)
 	mux.HandleFunc("POST /settings/notifications/address", s.saveBaseURL)
 	mux.HandleFunc("POST /settings/notifications/test", s.testChannel)
+	mux.HandleFunc("POST /settings/notifications/presets", s.saveNotifyPreset)
+	mux.HandleFunc("POST /settings/notifications/presets/{id}/delete", s.deleteNotifyPreset)
+	mux.HandleFunc("POST /settings/notifications/presets/{id}/apply", s.applyNotifyPreset)
 	mux.HandleFunc("POST /settings/notifications/{id}", s.saveChannel)
 	mux.HandleFunc("POST /settings/notifications/{id}/delete", s.deleteChannel)
 	mux.HandleFunc("POST /settings/notifications/{id}/test", s.testChannel)
 	mux.HandleFunc("POST /programs/{platform}/{handle}/ignore", s.setIgnored)
 	mux.HandleFunc("POST /programs/{platform}/{handle}/tags", s.setTags)
+	mux.HandleFunc("POST /programs/{platform}/{handle}/scope/add", s.addManualScope)
 	mux.HandleFunc("POST /programs/{platform}/{handle}/credentials/check", s.checkCreds)
 	mux.HandleFunc("POST /programs/{platform}/{handle}/email/new", s.newMailAddress)
 	mux.HandleFunc("POST /programs/{platform}/{handle}/email/{id}/note", s.noteMailAddress)
@@ -381,6 +422,11 @@ func (s *server) apiRoutes() []apiRoute {
 		{"GET /api/v1/targets", s.apiTargets},
 		{"GET /api/v1/results", s.apiResults},
 		{"GET /api/v1/results_httprobe", s.apiResultsProbe},
+		{"GET /api/v1/recon/changes", s.apiReconChanges},
+		{"GET /api/v1/recon/schedules", s.apiReconSchedules},
+		{"GET /api/v1/recon/programs/{platform}/{handle}", s.apiReconProgram},
+		{"POST /api/v1/recon/programs/{platform}/{handle}/schedule", s.apiReconSaveSchedule},
+		{"POST /api/v1/recon/programs/{platform}/{handle}/retention", s.apiReconSaveRetention},
 		{"POST /api/v1/recon/jobs", s.apiReconCreate},
 		{"GET /api/v1/recon/jobs", s.apiReconJobs},
 		{"GET /api/v1/recon/jobs/{id}", s.apiReconJob},
@@ -403,6 +449,15 @@ func (s *server) apiRoutes() []apiRoute {
 		{"GET /api/v1/stats/platforms", s.apiStatsPlatforms},
 		{"GET /api/v1/stats/platforms/{platform}", s.apiStatsPlatform},
 		{"GET /api/v1/status", s.apiStatus},
+		{"GET /api/v1/diagnostics", s.apiDiagnostics},
+		{"GET /api/v1/search", s.apiSearch},
+		{"GET /api/v1/sources", s.apiCustomSources},
+		{"POST /api/v1/sources/{name}/test", s.apiCustomSourceTest},
+		{"GET /api/v1/views", s.apiSavedViews},
+		{"POST /api/v1/views", s.apiSavedViewSave},
+		{"POST /api/v1/views/{id}/delete", s.apiSavedViewDelete},
+		{"GET /api/v1/portability/export", s.apiPortableExport},
+		{"POST /api/v1/portability/import", s.apiPortableImport},
 		{"POST /api/v1/poll/{platform}", s.apiPoll},
 		{"GET /api/v1/openapi.json", s.openapi.serveSpec},
 		{"GET /healthz", s.healthz},
@@ -630,43 +685,57 @@ func (s *server) serverError(w http.ResponseWriter, r *http.Request, err error) 
 
 // Flash messages are looked up by fixed keys so a URL can't inject text.
 var flashMessages = map[string]string{
-	"program-saved":          "Saved.",
-	"program-removed":        "Program removed. Its history stays: choose Status › Removed to see it.",
-	"poll-started":           "Poll started. Refresh in a minute to see the results.",
-	"settings-saved":         "Saved. The new schedule applies now; no restart needed.",
-	"settings-reset":         "Back to the defaults from your environment.",
-	"websync-saved":          "Browser sync saved. The new schedule applies now.",
-	"websync-reset":          "Browser sync back to the default: on, once a day.",
-	"seed-exported":          "Demo seed exported to the data directory.",
-	"seed-daily-on":          "A demo seed will be exported every 12 hours.",
-	"seed-daily-off":         "Regular demo seed export turned off.",
-	"huntscore-saved":        "HuntScore weighting saved and every program rescored.",
-	"reports-saved":          "Saved: Reports use it from now on.",
-	"timezone-saved":         "Time zone saved. Dates and times now show in it.",
-	"channel-saved":          "Channel saved.",
-	"channel-deleted":        "Channel deleted.",
-	"test-sent":              "Test message sent. Check the channel.",
-	"address-saved":          "Address saved. Messages link here from now on.",
-	"invite-accepted":        "Invitation accepted. HuntDeck is refreshing that program now: its scope and stats show in a minute or two.",
-	"accounts-saved":         "Saved, encrypted. HuntDeck restarts to use it, and a platform with new credentials is polled straight after, so its sign-in shows.",
-	"accounts-reset":         "Back to the values in your environment (.env). HuntDeck restarts to use them.",
-	"huntmail-set-up":        "HuntMail is set up, and its address and API key are saved here, encrypted. HuntDeck restarts to use them.",
-	"accounts-unchanged":     "Nothing changed, so nothing was saved.",
-	"report-saved":           "Report saved.",
-	"report-reset":           "The platform's values come back with the next sync.",
-	"report-deleted":         "Report deleted.",
-	"invite-accepting":       "Accepting: the platform is slow to answer (it may be signing in). Refresh in a minute; the program refreshes once it's accepted.",
-	"recon-queued":           "Enumeration queued. A worker picks it up as soon as it checks in (usually seconds); this page updates itself.",
-	"recon-all-active":       "Every program that matches already has a run queued, running or paused. The worker is working through them; Stop all or Delete all jobs above starts the queue over.",
-	"recon-reset":            "Every recon job, probed host and subdomain is deleted. The worker's files stay on its disk: Delete saved files removes those too.",
-	"recon-stopped":          "Queue stopped: every queued, running or paused job is canceled, and the worker stops its current work. Resume all puts the canceled jobs back in the queue.",
-	"recon-paused":           "Queue paused: every queued and running job is held, and the worker stops its current work. Resume all puts the paused jobs back in the queue.",
-	"recon-resumed":          "Queue resumed: canceled and paused jobs are queued again and the worker carries on with the oldest one.",
-	"recon-paused-job":       "Run paused. Resume it from here, or use Resume all to requeue every paused job.",
-	"recon-resumed-job":      "Run queued again. A worker picks it up as soon as it checks in.",
-	"recon-purge":            "The worker will delete every saved screenshot and response the next time it checks in (or when its current run ends).",
-	"recon-canceled":         "Run canceled.",
-	"recon-worker-forgotten": "Worker forgotten. If it checks in again under that name, it's listed again.",
+	"program-saved":           "Saved.",
+	"program-removed":         "Program removed. Its history stays: choose Status › Removed to see it.",
+	"poll-started":            "Poll started. Refresh in a minute to see the results.",
+	"settings-saved":          "Saved. The new schedule applies now; no restart needed.",
+	"settings-reset":          "Back to the defaults from your environment.",
+	"websync-saved":           "Browser sync saved. The new schedule applies now.",
+	"websync-reset":           "Browser sync back to the default: on, once a day.",
+	"seed-exported":           "Demo seed exported to the data directory.",
+	"seed-daily-on":           "A demo seed will be exported every 12 hours.",
+	"seed-daily-off":          "Regular demo seed export turned off.",
+	"huntscore-saved":         "HuntScore weighting saved and every program rescored.",
+	"reports-saved":           "Saved: Reports use it from now on.",
+	"timezone-saved":          "Time zone saved. Dates and times now show in it.",
+	"channel-saved":           "Channel saved.",
+	"channel-deleted":         "Channel deleted.",
+	"test-sent":               "Test message sent. Check the channel.",
+	"address-saved":           "Address saved. Messages link here from now on.",
+	"invite-accepted":         "Invitation accepted. HuntDeck is refreshing that program now: its scope and stats show in a minute or two.",
+	"accounts-saved":          "Saved, encrypted. HuntDeck restarts to use it, and a platform with new credentials is polled straight after, so its sign-in shows.",
+	"accounts-reset":          "Back to the values in your environment (.env). HuntDeck restarts to use them.",
+	"huntmail-set-up":         "HuntMail is set up, and its address and API key are saved here, encrypted. HuntDeck restarts to use them.",
+	"accounts-unchanged":      "Nothing changed, so nothing was saved.",
+	"report-saved":            "Report saved.",
+	"report-reset":            "The platform's values come back with the next sync.",
+	"report-deleted":          "Report deleted.",
+	"invite-accepting":        "Accepting: the platform is slow to answer (it may be signing in). Refresh in a minute; the program refreshes once it's accepted.",
+	"recon-queued":            "Enumeration queued. A worker picks it up as soon as it checks in (usually seconds); this page updates itself.",
+	"recon-all-active":        "Every program that matches already has a run queued, running or paused. The worker is working through them; Stop all or Delete all jobs above starts the queue over.",
+	"recon-reset":             "Every recon job, probed host and subdomain is deleted. The worker's files stay on its disk: Delete saved files removes those too.",
+	"recon-stopped":           "Queue stopped: every queued, running or paused job is canceled, and the worker stops its current work. Resume all puts the canceled jobs back in the queue.",
+	"recon-paused":            "Queue paused: every queued and running job is held, and the worker stops its current work. Resume all puts the paused jobs back in the queue.",
+	"recon-resumed":           "Queue resumed: canceled and paused jobs are queued again and the worker carries on with the oldest one.",
+	"recon-paused-job":        "Run paused. Resume it from here, or use Resume all to requeue every paused job.",
+	"recon-resumed-job":       "Run queued again. A worker picks it up as soon as it checks in.",
+	"recon-purge":             "The worker will delete every saved screenshot and response the next time it checks in (or when its current run ends).",
+	"recon-canceled":          "Run canceled.",
+	"recon-worker-forgotten":  "Worker forgotten. If it checks in again under that name, it's listed again.",
+	"recon-schedule-saved":    "Recon schedule saved.",
+	"recon-retention-saved":   "Recon retention saved. Runs pruned after the next finished run.",
+	"report-note-saved":       "Note saved.",
+	"report-note-deleted":     "Note deleted.",
+	"report-tags-saved":       "Tags saved.",
+	"report-workflow-saved":   "Follow-up and effort saved.",
+	"view-saved":              "View saved on the server.",
+	"view-deleted":            "View deleted.",
+	"portable-imported":       "Import finished. Existing entries were kept and new ones added.",
+	"report-reminder-saved":   "Reminder saved.",
+	"report-reminder-deleted": "Reminder deleted.",
+	"reports-bulk-saved":      "Reports updated.",
+	"source-tested":           "Custom source tested. Its result is in the history below.",
+	"recon-pruned":            "Old finished runs were pruned. Findings and newer runs stay.",
 }
 
 var flashErrors = map[string]string{ //nolint:gosec // flash message keys, not credentials
@@ -692,4 +761,6 @@ var flashErrors = map[string]string{ //nolint:gosec // flash message keys, not c
 	"recon-not-paused":    "That run isn't paused.",
 	"recon-worker-online": "That worker is online. Stop it first (systemctl --user stop huntdeck-subfinder), then forget it.",
 	"recon-worker-gone":   "That worker is already gone. Refresh the page to see the current list.",
+	"source-test-failed":  "The custom source couldn't be read; its history has the reason.",
+	"source-no-test":      "Testing isn't available in this process.",
 }

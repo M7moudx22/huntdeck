@@ -357,7 +357,7 @@ func TestReconManyAndReadOnly(t *testing.T) {
 // worker checks in, and leaves them alone while a job is queued or after a
 // run made now.
 func TestReconRescan(t *testing.T) {
-	t.Parallel()
+	// Not parallel: this test waits across the stored timestamp's second precision.
 	ctx := context.Background()
 	e := newTestEnv(t)
 	c := e.client()
@@ -397,7 +397,9 @@ func TestReconRescan(t *testing.T) {
 		t.Fatalf("heartbeat = %d: %s", res.StatusCode, body)
 	}
 
-	// A tiny interval makes the runs just finished due again.
+	// Stored timestamps have second precision, so cross that boundary before
+	// expecting even a tiny rescan interval to make the finished runs due.
+	time.Sleep(time.Second)
 	if n, err := s.reconRescanDue(ctx, time.Nanosecond); err != nil || n != 2 {
 		t.Fatalf("rescan = %d, %v; want both programs", n, err)
 	}

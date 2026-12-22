@@ -48,7 +48,7 @@ if (pane) {
     const row = e.target.closest("tr[data-mail]");
     if (!row || String(getSelection())) return;
     const own = e.target.closest("a, button, input, [data-norow]");
-    if (own && !own.closest(".c-subj")) return;
+    if (own && (!own.closest(".c-subj") || own.closest("[data-norow]"))) return;
     e.preventDefault();
     e.stopPropagation();
     show(row);

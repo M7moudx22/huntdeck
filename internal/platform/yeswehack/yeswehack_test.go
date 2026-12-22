@@ -50,6 +50,10 @@ type fakeYWH struct {
 	withTotal  int // overrides nb_results when > 0
 	forbidden  bool
 	requireTok bool // listing needs a token (to test 401 handling)
+
+	failReportPage string // return 500 for this reports page
+	failReport     string // return 500 for this report's detail/logs
+	reportTotal    int    // overrides nb_results on the reports listing when > 0
 }
 
 func newFake(t *testing.T) *fakeYWH {
@@ -153,6 +157,52 @@ func (f *fakeYWH) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = w.Write(f.fixture("program_acme.json"))
+	case r.URL.Path == "/v2/hunter/reports":
+		if !authed {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		page := r.URL.Query().Get("page")
+		f.mu.Lock()
+		failPage, total := f.failReportPage, f.reportTotal
+		f.mu.Unlock()
+		if page == failPage {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		b := f.fixture("reports_page" + page + ".json")
+		if total > 0 {
+			b = []byte(strings.Replace(string(b), `"nb_results": 3`, fmt.Sprintf(`"nb_results": %d`, total), 1))
+		}
+		_, _ = w.Write(b)
+	case strings.HasPrefix(r.URL.Path, "/reports/") && strings.HasSuffix(r.URL.Path, "/logs"):
+		if !authed {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/reports/"), "/logs")
+		f.mu.Lock()
+		fail := f.failReport
+		f.mu.Unlock()
+		if id == fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(f.fixture("report_logs_" + id + ".json"))
+	case strings.HasPrefix(r.URL.Path, "/reports/"):
+		if !authed {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/reports/")
+		f.mu.Lock()
+		fail := f.failReport
+		f.mu.Unlock()
+		if id == fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(f.fixture("report_" + id + ".json"))
 	default:
 		http.NotFound(w, r)
 	}

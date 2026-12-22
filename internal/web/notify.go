@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/mdpsec/huntdeck/internal/humanize"
@@ -33,6 +34,7 @@ func channelKindLabel(k string) string {
 type notificationsData struct {
 	Channels   []channelRow
 	Deliveries []store.Delivery
+	Presets    []store.NotifyPreset
 	BaseURL    string // saved address for links
 	Suggested  string // how this browser reached HuntDeck
 	Timezone   string
@@ -41,9 +43,18 @@ type notificationsData struct {
 
 type channelRow struct {
 	store.NotifyChannel
-	Where   string // address without secrets
-	Events  string // what it sends, in words
-	Filters string // and for which programs
+	Provider string // webhook provider, if any
+	Where    string // address without secrets
+	Events   string // what it sends, in words
+	Filters  string // and for which programs
+}
+
+// KindLabel names the channel's kind or webhook provider for lists.
+func (c channelRow) KindLabel() string {
+	if c.Kind == store.NotifyWebhook {
+		return notify.ProviderLabel(c.Provider)
+	}
+	return channelKindLabel(c.Kind)
 }
 
 // examplesShown is how many example messages the Notifications page shows.
@@ -52,6 +63,28 @@ const examplesShown = 3
 // notifications lists the channels.
 func (s *server) notifications(w http.ResponseWriter, r *http.Request) {
 	s.renderNotifications(w, r, http.StatusOK, "")
+}
+
+func (s *server) applyNotifyPreset(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(r.PathValue("id"))
+	if !ok {
+		s.renderNotifications(w, r, http.StatusNotFound, "No such preset.")
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderNotifications(w, r, http.StatusBadRequest, "Bad form.")
+		return
+	}
+	channel, ok := parseID(r.PostForm.Get("channel"))
+	if !ok {
+		s.renderNotifications(w, r, http.StatusBadRequest, "Choose an existing channel.")
+		return
+	}
+	if err := s.Store.ApplyNotifyPreset(r.Context(), id, channel); err != nil {
+		s.renderNotifications(w, r, http.StatusBadRequest, "Could not apply preset. Choose a channel with the same kind and provider.")
+		return
+	}
+	http.Redirect(w, r, "/settings/notifications?msg=preset-applied", http.StatusSeeOther)
 }
 
 func (s *server) renderNotifications(w http.ResponseWriter, r *http.Request, status int, flashErr string) {
@@ -64,8 +97,13 @@ func (s *server) renderNotifications(w http.ResponseWriter, r *http.Request, sta
 	d := notificationsData{Suggested: baseURL(r), Timezone: s.location(ctx).String()}
 	for _, c := range chans {
 		rules := notify.ParseRules(c.Rules)
-		d.Channels = append(d.Channels, channelRow{NotifyChannel: c, Where: notify.ParseConfig(c.Config).Masked(c.Kind),
+		cfg := notify.ParseConfig(c.Config)
+		d.Channels = append(d.Channels, channelRow{NotifyChannel: c, Provider: cfg.Provider, Where: cfg.Masked(c.Kind),
 			Events: eventsText(rules), Filters: filtersText(rules)})
+	}
+	if d.Presets, err = s.Store.NotifyPresets(ctx); err != nil {
+		s.serverError(w, r, err)
+		return
 	}
 	if d.Deliveries, err = s.Store.RecentDeliveries(ctx, 20); err != nil {
 		s.serverError(w, r, err)
@@ -180,4 +218,66 @@ func (s *server) saveBaseURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/settings/notifications?msg=address-saved", http.StatusSeeOther)
+}
+
+// saveNotifyPreset stores the channel form's rules and timing as a reusable
+// preset, without its address or secrets.
+func (s *server) saveNotifyPreset(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	form := r.PostForm
+	name := strings.TrimSpace(form.Get("preset_name"))
+	if name == "" {
+		name = strings.TrimSpace(form.Get("name")) + " preset"
+	}
+	rules, problem := s.rulesFrom(form)
+	if problem != "" {
+		s.renderNotifications(w, r, http.StatusBadRequest, problem)
+		return
+	}
+	digestAt, err := notify.ParseDigestAt(form.Get("digest_at"))
+	if err != nil {
+		s.renderNotifications(w, r, http.StatusBadRequest, "Daily digest: "+err.Error()+".")
+		return
+	}
+	kind := oneOf(form.Get("kind"), store.NotifyDiscord, store.NotifyTelegram, store.NotifyWebhook)
+	provider := ""
+	if kind == store.NotifyWebhook {
+		provider = form.Get("provider")
+		if _, ok := notify.ProviderLabels[provider]; !ok || provider == "generic" {
+			provider = ""
+		}
+	}
+	instant := isTrue(form.Get("instant"))
+	if !instant && digestAt == "" {
+		s.renderNotifications(w, r, http.StatusBadRequest, "A preset needs after-each-poll, a digest time, or both.")
+		return
+	}
+	if _, err := s.Store.SaveNotifyPreset(r.Context(), store.NotifyPreset{Name: name, Kind: kind, Provider: provider,
+		Rules: rules.JSON(), Instant: instant, DigestAt: digestAt}); err != nil {
+		s.renderNotifications(w, r, http.StatusBadRequest, sentence(err))
+		return
+	}
+	http.Redirect(w, r, "/settings/notifications?msg=preset-saved", http.StatusSeeOther)
+}
+
+// deleteNotifyPreset removes a saved preset.
+func (s *server) deleteNotifyPreset(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		s.renderNotifications(w, r, http.StatusNotFound, "No such preset.")
+		return
+	}
+	if err := s.Store.DeleteNotifyPreset(r.Context(), id); err != nil {
+		if err == store.ErrNotFound {
+			s.renderNotifications(w, r, http.StatusNotFound, "No such preset.")
+			return
+		}
+		s.serverError(w, r, err)
+		return
+	}
+	http.Redirect(w, r, "/settings/notifications?msg=preset-deleted", http.StatusSeeOther)
 }

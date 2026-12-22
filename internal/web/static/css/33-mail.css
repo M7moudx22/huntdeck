@@ -20,6 +20,20 @@ code.mcode { padding: 1px 6px; border-radius: 5px; background: var(--accent-weak
 .mpager { border-top: 1px solid var(--border); }
 .mpager .mp-size b { color: var(--text); }
 .mlist .mnl { margin-right: 6px; padding: 0 5px; color: var(--muted); font-size: 10.5px; font-weight: 500; vertical-align: 1px; } /* before the subject: its ellipsis would hide it after */
+/* Local stars and labels (mail_flags). */
+.mstar { display: inline; margin: 0 4px 0 0; }
+.mstar-btn { padding: 0 3px; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: 13px; line-height: 1; cursor: pointer; vertical-align: -1px; }
+.mstar-btn:hover, .mstar-btn:focus-visible { color: var(--accent); background: var(--accent-weak); }
+.mstar-btn.on { color: #d99b00; }
+.chip.mlabel { margin-right: 5px; color: var(--accent); background: var(--accent-weak); font-size: 10.5px; }
+.mstar-filter { flex: 0 0 auto; font-size: 12.5px; white-space: nowrap; }
+.mflags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 8px; }
+.mflags form { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.mflags label { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.mflags input[type="text"] { height: 28px; width: 160px; }
+.mpane .mflags { gap: 6px 10px; }
+.mpane .mflags .muted { display: none; }
+@media (max-width: 700px) { .mflag-filter, .mfilter .mstar-filter { display: none; } }
 #mail-list .panel-head, #mail-list .panel-head .aside { flex-wrap: wrap; }
 .mguess .name { color: var(--text-2); font-weight: 500; }
 .mail-foot { margin: 10px 2px 0; }

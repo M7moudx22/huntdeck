@@ -1,0 +1,36 @@
+{{define "topbar-title"}}{{with .Data}}<nav class="trail" aria-label="Back to"><a href="/recon">Recon</a><span class="sep">/</span><span class="here">Cleanup preview</span></nav>{{end}}{{end}}
+
+{{define "content"}}{{with .Data}}
+<section class="panel">
+  <div class="panel-head"><h2>Cleanup preview</h2><span class="muted small">finished runs only; queued, running and paused jobs stay</span></div>
+  <form class="recon-search" method="get" action="/recon/cleanup" role="search">
+    <label><span>Keep runs per program</span><input type="number" name="keep" min="0" max="100000" value="{{.Keep}}" class="interval"></label>
+    <label><span>Program ID</span><input type="number" name="program" min="1" value="{{if .Program}}{{.Program}}{{end}}" class="interval" placeholder="all"></label>
+    <button type="submit" class="button secondary small">Preview</button>
+    <a class="link small" href="/recon/cleanup">Reset</a>
+  </form>
+  <div class="recon-stats"><span><b>{{num .Total}}</b> finished {{plural .Total "run" "runs"}} would be removed</span></div>
+  {{if .Previews}}
+  <div class="table-wrap">
+  <table class="fixed cards">
+    <thead><tr><th>Program</th><th class="num">Program ID</th><th class="num">Keep</th><th class="num">Remove</th></tr></thead>
+    <tbody>{{range .Previews}}<tr>
+      <td>{{with index $.Data.Programs .ProgramID}}{{template "pname" (plink .)}}{{else}}<span class="muted">#{{.ProgramID}}</span>{{end}}</td>
+      <td class="num">{{.ProgramID}}</td>
+      <td class="num">{{.Keep}}</td>
+      <td class="num">{{.Remove}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  </div>
+  {{else}}<div class="empty-state small">Nothing would be removed with these settings.</div>{{end}}
+  {{if .Previews}}
+  <form method="post" action="/recon/cleanup" class="recon-actions" data-confirm="Prune the finished runs listed above? Queued, running and paused jobs are never removed; findings stay.">
+    <input type="hidden" name="keep" value="{{.Keep}}">
+    {{if .Program}}<input type="hidden" name="program" value="{{.Program}}">{{end}}
+    <button type="submit" class="button danger small">Prune {{num .Total}} old {{plural .Total "run" "runs"}} now</button>
+    <span class="muted small">Removes old job rows, logs and probe lines; findings stay. Worker files are handled separately by Delete saved files.</span>
+  </form>
+  {{end}}
+  <p class="panel-foot">Keep runs is the global default; per-program retention overrides apply on their Subdomains tab. Finished runs are pruned automatically after the next run. <a class="link" href="/recon">Back to Recon</a></p>
+</section>
+{{end}}{{end}}

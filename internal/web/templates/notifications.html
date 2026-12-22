@@ -6,15 +6,18 @@
     <span class="actions">
       <a class="button small" href="/settings/notifications/new?kind=discord">Add Discord</a>
       <a class="button secondary small" href="/settings/notifications/new?kind=telegram">Add Telegram</a>
+      <a class="button secondary small" href="/settings/notifications/new?kind=webhook&provider=slack">Add Slack</a>
+      <a class="button secondary small" href="/settings/notifications/new?kind=webhook&provider=ntfy">Add ntfy</a>
+      <a class="button secondary small" href="/settings/notifications/new?kind=webhook&provider=pushover">Add Pushover</a>
       <a class="button secondary small" href="/settings/notifications/new?kind=webhook">Add webhook</a>
     </span></div>
   {{if .Channels}}
   <div class="nlist">
     {{range .Channels}}
     <div class="nrow{{if not .Enabled}} off{{end}}" data-href="/settings/notifications/{{.ID}}">
-      <span class="nlogo {{.Kind}}" aria-hidden="true">{{slice (channelKind .Kind) 0 1}}</span>
+      <span class="nlogo {{.Kind}}" aria-hidden="true">{{slice .KindLabel 0 1}}</span>
       <div class="nmain">
-        <div class="nname"><a class="name" href="/settings/notifications/{{.ID}}">{{.Name}}</a> <span class="chip">{{channelKind .Kind}}</span>{{if not .Enabled}} <span class="chip ignored">off</span>{{end}}<span class="mono small muted nwhere">{{.Where}}</span></div>
+        <div class="nname"><a class="name" href="/settings/notifications/{{.ID}}">{{.Name}}</a> <span class="chip">{{.KindLabel}}</span>{{if not .Enabled}} <span class="chip ignored">off</span>{{end}}<span class="mono small muted nwhere">{{.Where}}</span></div>
         <div class="muted small ntext" title="{{.Events}} · {{.Filters}}">{{.Events}} · {{.Filters}}</div>
       </div>
       <div class="muted small nwhen">
@@ -34,6 +37,24 @@
   <p class="panel-foot">A new channel sends invites, new programs, scope added, reopened programs, raised bounties and platform problems; its form adds more and filters by program. Ignored programs never notify, and programs that pause and reopen again and again (Intigriti's report limits) are sent once a pause has lasted a day. {{if readOnly}}Digest times are set in {{.Timezone}}, as the server sends them; other dates and times here show in your own time zone.{{else}}Digest times are in {{.Timezone}}.{{end}}</p>
 </section>
 
+{{if .Presets}}
+<section class="panel" id="presets">
+  <div class="panel-head"><h2>Presets</h2><span class="aside">rules and timing, never addresses or secrets</span></div>
+  <div class="nlist">
+    {{range .Presets}}{{$preset := .}}<div class="nrow">
+      <div class="nmain"><div class="nname"><b>{{.Name}}</b> <span class="chip">{{.Kind}}</span>{{if .DigestAt}} <span class="muted small">digest {{.DigestAt}}{{if .Instant}} + instant{{end}} · {{.Instant}}{{if not .Instant}}digest only{{end}}</span>{{else}}<span class="muted small">after each poll</span>{{end}}</div></div>
+      <span class="nacts">
+        <a class="button small secondary" href="/settings/notifications/new?kind={{.Kind}}&preset={{.ID}}">Use</a>
+        <form class="inline" method="post" action="/settings/notifications/presets/{{.ID}}/apply" data-confirm="Replace this channel's rules and timing? Its name, address and secrets stay unchanged.">
+          <select name="channel" required aria-label="Existing channel for {{.Name}}"><option value="">Choose channel</option>{{range $.Data.Channels}}{{if and (eq .Kind $preset.Kind) (or (ne .Kind "webhook") (eq .Provider $preset.Provider))}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}</select>
+          <button type="submit" class="button small secondary">Apply to channel</button>
+        </form>
+        <form class="inline" method="post" action="/settings/notifications/presets/{{.ID}}/delete" data-confirm="Delete the preset {{.Name}}?"><button class="small ghost" type="submit">Delete</button></form>
+      </span>
+    </div>{{end}}
+  </div>
+</section>
+{{end}}
 <section class="panel" id="address">
   <div class="panel-head"><h2>Links in messages</h2><span class="aside">messages link to programs here; without an address they link to the platform</span></div>
   <form method="post" action="/settings/notifications/address" class="panel-body profile-form">

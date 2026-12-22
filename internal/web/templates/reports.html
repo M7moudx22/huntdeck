@@ -1,4 +1,4 @@
-{{define "topbar-actions"}}<a class="tb-btn" href="/reports/analytics" title="Your numbers over time"><svg class="i"><use href="#i-chart"/></svg><span class="label">Analytics</span></a><a class="tb-btn" href="/reports/new" title="Add a report HuntDeck can't read from a platform"><svg class="i"><use href="#i-plus"/></svg><span class="label">Add a report</span></a><a class="tb-btn" href="{{.Data.CSVURL}}" data-csv-cols="reports" title="These reports as a spreadsheet (CSV): every page, the columns shown"><svg class="i"><use href="#i-download"/></svg><span class="label">CSV</span></a>{{template "colpick" .Data.Columns}}{{end}}
+{{define "topbar-actions"}}<a class="tb-btn" href="/reports/import" title="Import reports from CSV or JSON"><svg class="i"><use href="#i-upload"/></svg><span class="label">Import</span></a><a class="tb-btn" href="/reports/export.json" title="Export every report with notes, tags and reminders"><svg class="i"><use href="#i-download"/></svg><span class="label">Export</span></a><a class="tb-btn" href="/reports/analytics" title="Your numbers over time"><svg class="i"><use href="#i-chart"/></svg><span class="label">Analytics</span></a><a class="tb-btn" href="/reports/new" title="Add a report HuntDeck can't read from a platform"><svg class="i"><use href="#i-plus"/></svg><span class="label">Add a report</span></a><a class="tb-btn" href="{{.Data.CSVURL}}" data-csv-cols="reports" title="These reports as a spreadsheet (CSV): every page, the columns shown"><svg class="i"><use href="#i-download"/></svg><span class="label">CSV</span></a>{{template "colpick" .Data.Columns}}{{end}}
 {{define "content"}}{{with .Data}}
 <h1 class="m-heading">Reports</h1>
 <div class="stats rstats">
@@ -15,9 +15,23 @@
     {{template "pills" .}}
   </div>
 {{if .Rows}}
+  <form id="reports-bulk" method="post" action="/reports/bulk" class="bulkbar">
+    <label><span>Bulk edit selected</span>
+      <select name="action" aria-label="Bulk action">
+        <option value="tag-add">Add tag</option>
+        <option value="tag-remove">Remove tag</option>
+        <option value="state">Set state</option>
+        <option value="follow-up">Set follow-up date</option>
+      </select></label>
+    <label><span>Tag</span><input type="text" name="tag" maxlength="40" placeholder="tag"></label>
+    <label><span>State</span><select name="state"><option value="">Choose</option>{{range reportStateOptions}}<option value="{{.Key}}">{{.Label}}</option>{{end}}</select></label>
+    <label><span>Follow up</span><input type="date" name="follow_up"></label>
+    <button type="submit" class="button secondary small">Apply to selected</button>
+  </form>
   <div class="table-wrap">
   <table class="fixed flist rlist cards" data-cols="reports">
     <thead><tr>
+      <th class="c-check"><span class="sr-only">Select</span></th>
       <th class="c-prog" data-col-fixed><a class="{{.SortClass "program"}}" href="{{.SortURL "program"}}">Program</a></th>
       <th class="c-report" data-col-min="260">Report</th>
       <th class="c-sev"><a class="{{.SortClass "severity"}}" href="{{.SortURL "severity"}}">Severity</a></th>
@@ -25,14 +39,19 @@
       <th class="c-bounty num"><a class="{{.SortClass "bounty"}}" href="{{.SortURL "bounty"}}">Earned</a></th>
       <th class="c-submitted"><a class="{{.SortClass "submitted"}}" href="{{.SortURL "submitted"}}">Submitted</a></th>
       <th class="c-activity"><a class="{{.SortClass "activity"}}" href="{{.SortURL "activity"}}">Activity</a></th>
+      <th class="c-followup"><a class="{{.SortClass "followup"}}" href="{{.SortURL "followup"}}">Follow-up</a></th>
+      <th class="c-reminder"><a class="{{.SortClass "reminder"}}" href="{{.SortURL "reminder"}}">Reminder</a></th>
+      <th class="c-tag"><a class="{{.SortClass "tag"}}" href="{{.SortURL "tag"}}">Tags</a></th>
       <th class="c-triaged">Triaged</th>
       <th class="c-closed">Closed</th>
     </tr></thead>
     <tbody>
     {{range .Rows}}
       <tr data-href="/reports/{{.ID}}"{{if .Quiet}} class="quiet"{{end}}>
+        <td class="c-check"><input type="checkbox" form="reports-bulk" name="id" value="{{.ID}}" aria-label="Select {{.Title}}"></td>
         <td class="c-prog">{{if .Program.ID}}{{template "pname" (plink .Program)}}{{else}}<div class="pn">{{template "ptag" .Platform}}<span class="name" title="{{.ProgramName}} (not in HuntDeck)">{{or .ProgramName "—"}}</span></div>{{end}}</td>
         <td class="c-report" title="{{.Title}}"><a class="link" href="/reports/{{.ID}}">{{.Title}}</a>
+          {{- range .Tags}} <span class="chip" title="Tag">{{.}}</span>{{end}}
           {{- if .NeedsYou}} <span class="chip waiting" title="The program is waiting on you">needs you</span>{{end}}
           {{- if .Stale}} <span class="chip paused" title="No word from the program for {{$.Data.QuietDays}} days or more">quiet</span>{{end}}
           {{- if .Unread}} <span class="chip creds" title="Unread messages on the platform">unread</span>{{end}}
@@ -45,6 +64,9 @@
         <td class="c-bounty num nowrap" data-label="Earned">{{range $i, $a := .Earned}}{{if $i}}<br>{{end}}<span title="{{moneyFull $a.Value $a.Currency}}">{{money $a.Value $a.Currency}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
         <td class="c-submitted nowrap" data-label="Submitted"><span class="when" title="{{datetime .SubmittedAt}}">{{date .SubmittedAt}}</span></td>
         <td class="c-activity nowrap" data-label="Activity">{{with .LastActivityAt}}<span class="when" title="{{datetime .}}">{{ago .}}</span>{{else}}<span class="zero">—</span>{{end}}{{if .Comments}} <span class="muted small" title="{{.Comments}} {{plural .Comments "comment" "comments"}}">· {{.Comments}}<svg class="i ic"><use href="#i-chat"/></svg></span>{{end}}</td>
+        <td class="c-followup nowrap" data-label="Follow-up">{{with .FollowUpAt}}<span class="when" title="{{datetime .}}">{{date .}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
+        <td class="c-reminder nowrap" data-label="Reminder">{{with .Reminders}}{{with index . 0}}<span class="when" title="{{datetime .DueAt}}{{with .Note}}: {{.}}{{end}}">{{date .DueAt}}</span>{{end}}{{else}}<span class="zero">—</span>{{end}}</td>
+        <td class="c-tag" data-label="Tags">{{range .Tags}}<span class="chip">{{.}}</span> {{else}}<span class="zero">—</span>{{end}}</td>
         <td class="c-triaged nowrap" data-label="Triaged">{{with .TriagedAt}}<span class="when" title="{{datetime .}}">{{date .}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
         <td class="c-closed nowrap" data-label="Closed">{{with .ClosedAt}}<span class="when" title="{{datetime .}}">{{date .}}</span>{{else}}<span class="zero">—</span>{{end}}</td>
       </tr>

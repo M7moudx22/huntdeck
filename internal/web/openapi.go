@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/mdpsec/huntdeck/internal/store"
 )
 
 // The API's OpenAPI 3.1 description, served at /api/v1/openapi.json and
@@ -32,7 +34,9 @@ func apiSchemaRoots() []any {
 		apiTargetListJSON{}, apiChangeListJSON{}, apiDisclosedListJSON{}, apiPaidListJSON{}, apiHostMatchJSON{}, apiBulkMatchJSON{},
 		apiStatsOverviewJSON{}, apiStatsPlatformJSON{}, apiBoardJSON{}, apiMyReportListJSON{}, apiReportsAnalyticsJSON{}, apiTestCredentialsJSON{},
 		apiReconJobListJSON{}, apiReconCreatedJSON{}, apiReconClaimJSON{}, apiReconWorkerListJSON{},
-		apiReconHeartbeatReplyJSON{}, apiReconLogListJSON{}, apiReconLogsStoredJSON{}}
+		apiReconHeartbeatReplyJSON{}, apiReconLogListJSON{}, apiReconLogsStoredJSON{},
+		apiReconChangeListJSON{}, apiReconScheduleListJSON{}, apiReconSchedule{}, apiReconProgramJSON{}, apiReconRetentionJSON{}, apiDiagnosticsJSON{}, apiSavedViewListJSON{}, apiSavedViewJSON{}, store.PortableData{}, apiPortableImportResultJSON{},
+		apiSearchJSON{}, apiCustomSourceListJSON{}, apiCustomSourceCheckJSON{}}
 }
 
 // openAPI is the spec, parsed once at startup.

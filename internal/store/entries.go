@@ -18,6 +18,7 @@ type EntryRow struct {
 	Key         string
 	ContentHash string
 	Removed     bool
+	Manual      bool
 	Entry       platform.ScopeEntry
 }
 
@@ -25,7 +26,7 @@ type EntryRow struct {
 func (t *Tx) ScopeEntries(ctx context.Context, programID int64) ([]EntryRow, error) {
 	rows, err := t.tx.QueryContext(ctx, `
 		SELECT id, entry_key, content_hash, removed_at IS NOT NULL, in_scope, asset_type, platform_asset_type, identifier,
-			bounty_eligible, max_severity, instruction
+			bounty_eligible, max_severity, instruction, manual
 		FROM scope_entries WHERE program_id = ?`, programID)
 	if err != nil {
 		return nil, err
@@ -36,7 +37,7 @@ func (t *Tx) ScopeEntries(ctx context.Context, programID int64) ([]EntryRow, err
 		var r EntryRow
 		e := &r.Entry
 		if err := rows.Scan(&r.ID, &r.Key, &r.ContentHash, &r.Removed, &e.InScope, &e.AssetType, &e.PlatformAssetType,
-			&e.Identifier, &e.BountyEligible, &e.MaxSeverity, &e.Instruction); err != nil {
+			&e.Identifier, &e.BountyEligible, &e.MaxSeverity, &e.Instruction, &r.Manual); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

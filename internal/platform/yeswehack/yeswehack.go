@@ -436,16 +436,38 @@ func assetType(t, ident string) string {
 // getJSON sends an authenticated GET when credentials exist, logging in
 // first or again as needed.
 func (c *Client) getJSON(ctx context.Context, u string, into any) error {
+	return c.requestJSON(ctx, http.MethodGet, u, nil, into)
+}
+
+// requestJSON sends an authenticated request with an optional JSON body,
+// logging in first or again as needed.
+func (c *Client) requestJSON(ctx context.Context, method, u string, body any, into any) error {
+	var payload []byte
+	if body != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
+			return err
+		}
+	}
 	for attempt := 0; ; attempt++ {
 		token, err := c.currentToken(ctx)
 		if err != nil {
 			return err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		var rd *bytes.Reader
+		if payload != nil {
+			rd = bytes.NewReader(payload)
+		} else {
+			rd = bytes.NewReader(nil)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u, rd)
 		if err != nil {
 			return err
 		}
 		req.Header.Set("Accept", "application/json")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -458,8 +480,10 @@ func (c *Client) getJSON(ctx context.Context, u string, into any) error {
 			if token != "" {
 				c.cred.Accepted()
 			}
-			if err := json.Unmarshal(res.Body, into); err != nil {
-				return fmt.Errorf("decode response: %w", err)
+			if into != nil {
+				if err := json.Unmarshal(res.Body, into); err != nil {
+					return fmt.Errorf("decode response: %w", err)
+				}
 			}
 			return nil
 		case http.StatusUnauthorized:

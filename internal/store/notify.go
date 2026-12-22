@@ -34,6 +34,8 @@ type NotifyChannel struct {
 	Instant      bool       // send each poll's events as it finishes
 	DigestAt     string     // "HH:MM" in the user's time zone, "" for no digest
 	DigestSentAt *time.Time // the last digest slot handled
+	QuietFrom    string     // "HH:MM" quiet hours start, "" for none
+	QuietTo      string     // "HH:MM" quiet hours end
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 
@@ -46,7 +48,8 @@ type NotifyChannel struct {
 }
 
 const selectNotifyChannels = `
-	SELECT c.id, c.name, c.kind, c.config, c.rules, c.enabled, c.instant, c.digest_at, c.digest_sent_at, c.created_at, c.updated_at,
+	SELECT c.id, c.name, c.kind, c.config, c.rules, c.enabled, c.instant, c.digest_at, c.digest_sent_at,
+		c.quiet_from, c.quiet_to, c.created_at, c.updated_at,
 		(SELECT MAX(sent_at) FROM notify_outbox o WHERE o.channel_id = c.id),
 		(SELECT MAX(failed_at) FROM notify_outbox o WHERE o.channel_id = c.id),
 		COALESCE((SELECT last_error FROM notify_outbox o WHERE o.channel_id = c.id AND o.last_error <> '' ORDER BY o.id DESC LIMIT 1), ''),
@@ -89,7 +92,7 @@ func scanNotifyChannel(row interface{ Scan(...any) error }) (NotifyChannel, erro
 	var digestSent, sent, failed sql.NullString
 	var created, updated string
 	err := row.Scan(&c.ID, &c.Name, &c.Kind, &c.Config, &c.Rules, &c.Enabled, &c.Instant, &c.DigestAt, &digestSent,
-		&created, &updated, &sent, &failed, &c.LastError, &c.Queued, &c.Pending)
+		&c.QuietFrom, &c.QuietTo, &created, &updated, &sent, &failed, &c.LastError, &c.Queued, &c.Pending)
 	if err != nil {
 		return c, err
 	}
@@ -105,9 +108,11 @@ func (s *Store) SaveNotifyChannel(ctx context.Context, c NotifyChannel) (int64, 
 	err := s.Write(ctx, func(tx *Tx) error {
 		if id == 0 {
 			res, err := tx.tx.ExecContext(ctx, `
-				INSERT INTO notify_channels (name, kind, config, rules, enabled, instant, digest_at, digest_sent_at, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				c.Name, c.Kind, c.Config, c.Rules, b2i(c.Enabled), b2i(c.Instant), c.DigestAt, tsPtr(c.DigestSentAt), tx.now, tx.now)
+				INSERT INTO notify_channels (name, kind, config, rules, enabled, instant, digest_at, digest_sent_at,
+					quiet_from, quiet_to, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				c.Name, c.Kind, c.Config, c.Rules, b2i(c.Enabled), b2i(c.Instant), c.DigestAt, tsPtr(c.DigestSentAt),
+				c.QuietFrom, c.QuietTo, tx.now, tx.now)
 			if err != nil {
 				return err
 			}
@@ -116,8 +121,9 @@ func (s *Store) SaveNotifyChannel(ctx context.Context, c NotifyChannel) (int64, 
 		}
 		res, err := tx.tx.ExecContext(ctx, `
 			UPDATE notify_channels SET name = ?, config = ?, rules = ?, enabled = ?, instant = ?, digest_at = ?,
-				digest_sent_at = COALESCE(?, digest_sent_at), updated_at = ? WHERE id = ?`,
-			c.Name, c.Config, c.Rules, b2i(c.Enabled), b2i(c.Instant), c.DigestAt, tsPtr(c.DigestSentAt), tx.now, id)
+				digest_sent_at = COALESCE(?, digest_sent_at), quiet_from = ?, quiet_to = ?, updated_at = ? WHERE id = ?`,
+			c.Name, c.Config, c.Rules, b2i(c.Enabled), b2i(c.Instant), c.DigestAt, tsPtr(c.DigestSentAt),
+			c.QuietFrom, c.QuietTo, tx.now, id)
 		if err != nil {
 			return err
 		}
@@ -222,6 +228,15 @@ func (t *Tx) queueOutbox(ctx context.Context, m OutboxMessage) error {
 // QueueOutbox queues one message (a test, say).
 func (s *Store) QueueOutbox(ctx context.Context, m OutboxMessage) error {
 	return s.Write(ctx, func(tx *Tx) error { return tx.queueOutbox(ctx, m) })
+}
+
+// QueueOutboxBatch queues immediate messages and digest events in one
+// transaction.
+func (s *Store) QueueOutboxBatch(ctx context.Context, outbox []OutboxMessage, pending []PendingEvent) error {
+	if len(outbox) == 0 && len(pending) == 0 {
+		return nil
+	}
+	return s.Write(ctx, func(tx *Tx) error { return tx.queue(ctx, outbox, pending) })
 }
 
 // PendingEvents returns the events waiting for a channel's digest, oldest
@@ -352,6 +367,15 @@ type Delivery struct {
 	FailedAt    *time.Time
 	Attempts    int
 	LastError   string
+}
+
+// OutboxDefer moves the next attempt of a queued message to at without
+// counting it as a failed attempt (quiet hours).
+func (s *Store) OutboxDefer(ctx context.Context, id int64, at time.Time) error {
+	return s.Write(ctx, func(tx *Tx) error {
+		_, err := tx.tx.ExecContext(ctx, `UPDATE notify_outbox SET next_at = ? WHERE id = ?`, ts(at), id)
+		return err
+	})
 }
 
 // RecentDeliveries returns the newest messages across channels.

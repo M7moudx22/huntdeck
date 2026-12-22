@@ -35,6 +35,37 @@ func (v *mailView) pager() {
 	}
 }
 
+// localPager builds the first/previous/next links for a label or star
+// filter, which pages locally over all matching inbox headers (?p=).
+func (v *mailView) localPager() {
+	last := max(1, int((int64(v.Total)+int64(v.Size)-1)/int64(v.Size)))
+	v.FirstURL = v.link("", nil, v.Size)
+	if v.Page > 1 {
+		if v.Page == 2 {
+			v.PrevURL = v.FirstURL
+		} else {
+			v.PrevURL = v.localLink(v.Page - 1)
+		}
+	}
+	if v.Page < last {
+		v.NextURL = v.localLink(v.Page + 1)
+	}
+}
+
+func (v *mailView) localLink(page int) string {
+	q := v.filters()
+	if v.Size != mailPageSize {
+		q.Set("n", strconv.Itoa(v.Size))
+	}
+	if page > 1 {
+		q.Set("p", strconv.Itoa(page))
+	}
+	if len(q) == 0 {
+		return "/email"
+	}
+	return "/email?" + q.Encode()
+}
+
 // link is the list's address with its filters, at a page and size.
 func (v *mailView) link(cursor string, back []string, size int) string {
 	q := v.filters()
@@ -69,6 +100,12 @@ func (v *mailView) filters() url.Values {
 	}
 	if v.NL != "" {
 		q.Set("nl", v.NL)
+	}
+	if v.Label != "" {
+		q.Set("label", v.Label)
+	}
+	if v.Starred {
+		q.Set("star", "1")
 	}
 	return q
 }

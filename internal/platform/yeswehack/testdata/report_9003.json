@@ -1,0 +1,14 @@
+{
+  "id": 9003,
+  "local_id": "GLOB-CCCC3333",
+  "title": "Open redirect in the login flow",
+  "scope": "app.example.net",
+  "program": {"title": "Globex", "slug": "globex"},
+  "status": "more_info",
+  "cvss": {"criticity": "L", "score": 3.1},
+  "reward": 0,
+  "currency": "USD",
+  "created_at": "2026-09-20T08:00:00Z",
+  "changed_at": "2026-09-22T08:00:00Z",
+  "description": "NEVER keep this report body three"
+}

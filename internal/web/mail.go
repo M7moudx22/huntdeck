@@ -46,6 +46,10 @@ type mailRow struct {
 	// (mailguess.go): a guess, as anyone can write any From.
 	Guess    []store.ProgramRef
 	GuessWhy string
+	// Starred and Label are the user's own local HunDeck flags on this
+	// message (mail_flags), never sent to HuntMail.
+	Starred bool
+	Label   string
 }
 
 // Code is the message's likeliest one-time code, "" without one.
@@ -80,6 +84,7 @@ type mailTable struct {
 	Program bool
 	Pane    bool   // rows open in the Email page's pane on wide screens
 	Open    string // the message open in it
+	Back    string // this page's address, for flag forms
 	MarkNL  bool   // newsletters list with the rest: say which they are
 }
 
@@ -140,6 +145,9 @@ type mailView struct {
 	Problem    string
 	Rows       []mailRow
 	Q, To      string
+	Label      string // local label filter, "" for all
+	Starred    bool   // local starred-only filter
+	Labels     []store.NamedCount
 	Domain     string            // the recipient domain the list keeps to
 	Domains    []string          // HuntMail's domains, for the filter
 	Program    *store.MailPrefix // the program the list keeps to
@@ -164,6 +172,7 @@ type mailView struct {
 	PrevURL  string
 	FirstURL string
 	Here     string // this page's address, to refresh it
+	local    bool   // filtered locally across HuntMail pages (labels/stars)
 	// Open is the message shown in the pane (?open=), nil for none.
 	Open *mailMessageView
 }
@@ -171,7 +180,7 @@ type mailView struct {
 // Table is the inbox's list: with the program, unless it keeps to one,
 // and the open message marked.
 func (v *mailView) Table() mailTable {
-	t := mailTable{Rows: v.Rows, Program: v.Program == nil, Pane: true, MarkNL: v.CanNL && v.NL == nlShow}
+	t := mailTable{Rows: v.Rows, Program: v.Program == nil, Pane: true, Back: v.Here, MarkNL: v.CanNL && v.NL == nlShow}
 	if v.Open != nil {
 		t.Open = v.Open.ID
 	}
@@ -190,7 +199,7 @@ func (v *mailView) Last() int { return v.From + len(v.Rows) - 1 }
 
 // Filtered says the list doesn't show all the mail.
 func (v *mailView) Filtered() bool {
-	return v.Q != "" || v.To != "" || v.Domain != "" || v.Program != nil
+	return v.Q != "" || v.To != "" || v.Domain != "" || v.Program != nil || v.Label != "" || v.Starred
 }
 
 // mailInbox serves the Email page.
@@ -198,8 +207,9 @@ func (s *server) mailInbox(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 	v := mailView{Configured: s.Mail != nil, CanSetUp: s.MailBundle != nil && s.Accounts != nil, Q: strings.TrimSpace(q.Get("q")),
-		To: strings.ToLower(strings.TrimSpace(q.Get("to"))), Domain: strings.ToLower(strings.TrimSpace(q.Get("domain"))),
-		Size: mailPageSize, Sizes: mailPageSizes, cursor: q.Get("cursor")}
+		To: strings.ToLower(strings.TrimSpace(q.Get("to"))), Label: strings.TrimSpace(q.Get("label")), Starred: q.Get("star") == "1",
+		Domain: strings.ToLower(strings.TrimSpace(q.Get("domain"))),
+		Size:   mailPageSize, Sizes: mailPageSizes, cursor: q.Get("cursor")}
 	v.NL = nlParam(q)
 	if n, err := strconv.Atoi(q.Get("n")); err == nil && slices.Contains(mailPageSizes, n) {
 		v.Size = n
@@ -220,6 +230,10 @@ func (s *server) mailInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	prefixes, err := s.Store.MailPrefixes(ctx)
 	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if v.Labels, err = s.Store.MailLabels(ctx); err != nil {
 		s.serverError(w, r, err)
 		return
 	}
@@ -253,15 +267,59 @@ func (s *server) mailInbox(w http.ResponseWriter, r *http.Request) {
 	} else {
 		v.NL = ""
 	}
+	if v.Label != "" || v.Starred {
+		// Flags are local metadata: traverse HuntMail's pages before
+		// reporting a total, then page the matches locally.
+		f.Cursor, f.Limit = "", 200
+		v.cursor, v.back = "", nil
+	}
 	listCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	p, err := s.Mail.List(listCtx, f)
+	var p huntmail.Page
+	if v.Label != "" || v.Starred {
+		p, err = s.mailFlagSearch(listCtx, f, v.Label, v.Starred)
+	} else {
+		p, err = s.Mail.List(listCtx, f)
+	}
 	if err != nil {
 		v.Problem = mailProblem(err)
 		s.render(w, r, http.StatusOK, "email", page)
 		return
 	}
 	v.Rows = mailRows(p.Emails, prefixes)
+	if err := s.applyMailFlags(ctx, v.Rows); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if v.Label != "" || v.Starred {
+		kept := make([]mailRow, 0, len(v.Rows))
+		for _, row := range v.Rows {
+			if v.Starred && !row.Starred {
+				continue
+			}
+			if v.Label != "" && row.Label != v.Label {
+				continue
+			}
+			kept = append(kept, row)
+		}
+		total := int64(len(kept))
+		pg := 1
+		if n, err := strconv.Atoi(q.Get("p")); err == nil && n > 1 {
+			pg = n
+		}
+		last := max(1, int((total+int64(v.Size)-1)/int64(v.Size)))
+		if pg > last {
+			pg = last
+		}
+		start := (pg - 1) * v.Size
+		end := min(start+v.Size, len(kept))
+		v.local, v.Page, v.From, v.Total = true, pg, start+1, total
+		v.Rows = kept[start:end]
+		v.localPager()
+	} else {
+		v.next = p.NextCursor
+		v.pager()
+	}
 	s.guessPrograms(ctx, v.Rows)
 	if !v.Filtered() {
 		if n, err := s.mailTotals(ctx); err == nil {
@@ -271,8 +329,6 @@ func (s *server) mailInbox(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	v.next = p.NextCursor
-	v.pager()
 	if id := q.Get("open"); huntmail.ValidID(id) {
 		open, found, err := s.loadMail(ctx, id)
 		if err != nil {
@@ -282,7 +338,7 @@ func (s *server) mailInbox(w http.ResponseWriter, r *http.Request) {
 		if !found {
 			open = &mailMessageView{Problem: mailGone}
 		}
-		open.Pane, v.Open = true, open
+		open.Pane, open.Return, v.Open = true, v.Here, open
 	}
 	s.render(w, r, http.StatusOK, "email", page)
 }
@@ -363,6 +419,10 @@ type mailMessageView struct {
 	// CanBlock: HuntMail has blocks, so the message offers to block its
 	// sender or address (mailblocks.go).
 	CanBlock bool
+	// Labels are existing local labels, for suggestions; Return is the
+	// page to go back to after starring or labelling.
+	Labels []string
+	Return string
 }
 
 // loadMail reads one message for its page or the pane; a missing one is
@@ -382,8 +442,17 @@ func (s *server) loadMail(ctx context.Context, id string) (v *mailMessageView, f
 		return nil, false, err
 	}
 	rows := []mailRow{{Email: e, Program: programOfAddress(prefixes, e.To)}}
+	if err := s.applyMailFlags(ctx, rows); err != nil {
+		return nil, false, err
+	}
 	s.guessPrograms(ctx, rows)
-	return &mailMessageView{mailRow: rows[0], CanBlock: s.mailCanBlock(ctx)}, true, nil
+	var labels []string
+	if ls, err := s.Store.MailLabels(ctx); err == nil {
+		for _, l := range ls {
+			labels = append(labels, l.Name)
+		}
+	}
+	return &mailMessageView{mailRow: rows[0], CanBlock: s.mailCanBlock(ctx), Labels: labels}, true, nil
 }
 
 const mailGone = "No such message: HuntMail may have let it go (it keeps mail for a while, then the oldest goes)."
@@ -407,6 +476,7 @@ func (s *server) mailMessage(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = "(no subject)"
 	}
+	v.Return = "/email/" + r.PathValue("id")
 	s.render(w, r, http.StatusOK, "emailmsg", pageData{Title: title, Nav: "email", Crumbs: []crumb{{"Email", "/email"}}, Data: v})
 }
 
@@ -425,6 +495,7 @@ func (s *server) mailPane(w http.ResponseWriter, r *http.Request) {
 		v = &mailMessageView{Problem: mailGone}
 	}
 	v.Pane = true
+	v.Return = "/email?open=" + url.QueryEscape(v.ID)
 	s.fragment(w, r, "email", "mail-pane", v)
 }
 

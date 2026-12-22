@@ -14,6 +14,7 @@
       {{- with .Snoozed}} <span class="chip req">snoozed until {{date .}}</span>{{end}}
       {{- if .GoneAt}} <span class="chip removed" title="No longer listed by the platform">gone</span>{{end}}
       {{- if eq .Source "manual"}} <span class="chip req">added by hand</span>{{end}}
+      {{- range .Tags}} <span class="chip" title="Tag">{{.}}</span>{{end}}
     </div>
   </div>
   <div class="actions">
@@ -70,6 +71,51 @@
   {{if and .Edits (ne .Source "manual")}}<div class="panel-body small muted">You set {{range $k, $v := .Edits}}{{$k}} {{end}}by hand; syncs keep your values.
     <form method="post" action="/reports/{{.ID}}/reset" class="inline"><button class="link" type="submit">Use the platform's values</button></form></div>{{end}}
   {{if eq .Source "manual"}}<div class="panel-body"><form method="post" action="/reports/{{.ID}}/delete" data-confirm="Delete this report? This can't be undone."><button class="button danger small" type="submit">Delete report</button></form></div>{{end}}
+</section>
+<section class="panel" id="workflow">
+  <div class="panel-head"><h2>Workflow</h2><span class="aside">notes, tags, follow-up and effort are yours alone; syncs never touch them</span></div>
+  <div class="panel-body">
+    <form method="post" action="/reports/{{.ID}}/tags" class="wfform">
+      <label><span>Tags</span><input type="text" name="tags" value="{{.Workflow.TagsText}}" placeholder="comma-separated, e.g. triage, needs-poc"></label>
+      <button class="button secondary small" type="submit">Save tags</button>
+    </form>
+    <form method="post" action="/reports/{{.ID}}/workflow" class="wfform">
+      <label><span>Follow up on</span><input type="date" name="follow_up" value="{{.Workflow.FollowUp}}"></label>
+      <label><span>Effort (minutes)</span><input type="number" name="effort_minutes" min="0" max="100000" value="{{.Workflow.Effort}}"></label>
+      <button class="button secondary small" type="submit">Save</button>
+    </form>
+    <div id="reminders">
+      <h3>Reminders</h3>
+      {{if .Workflow.Reminders}}<ul class="wflist">{{range .Workflow.Reminders}}<li{{if .DoneAt}} class="muted"{{end}}>
+        <span class="when">{{date .DueAt}}</span> {{or .Note "Follow up"}}{{if .DoneAt}} <span class="chip creds">done</span>{{end}}
+        <form method="post" action="/reports/{{$.Data.ID}}/reminders/{{.ID}}/done" class="inline"><input type="hidden" name="done" value="{{if .DoneAt}}0{{else}}1{{end}}"><button class="link" type="submit">{{if .DoneAt}}Reopen{{else}}Done{{end}}</button></form>
+        <form method="post" action="/reports/{{$.Data.ID}}/reminders/{{.ID}}/delete" class="inline" data-confirm="Delete this reminder?"><button class="link danger" type="submit">Delete</button></form>
+      </li>{{end}}</ul>{{else}}<p class="muted small">No reminders.</p>{{end}}
+      <form method="post" action="/reports/{{.ID}}/reminders" class="wfform">
+        <label><span>Due</span><input type="date" name="due" required></label>
+        <label><span>Note (optional)</span><input type="text" name="note" maxlength="2000" placeholder="What to check"></label>
+        <button class="button secondary small" type="submit">Add reminder</button>
+      </form>
+    </div>
+    <div id="notes">
+      <h3>Notes</h3>
+      {{if .Workflow.Notes}}<ol class="wflist wfnotes">{{range .Workflow.Notes}}<li>
+        <div class="wfnote-head"><span class="muted small" title="{{datetime .CreatedAt}}">{{datetime .CreatedAt}}</span>
+          <form method="post" action="/reports/{{$.Data.ID}}/notes/{{.ID}}/delete" class="inline" data-confirm="Delete this note?"><button class="link danger" type="submit">Delete</button></form></div>
+        <p>{{.Body}}</p>
+        <details><summary class="small muted">Edit note</summary>
+          <form method="post" action="/reports/{{$.Data.ID}}/notes/{{.ID}}/edit" class="wfform">
+            <label><span class="sr-only">Note</span><textarea name="body" rows="3" maxlength="8000" required>{{.Body}}</textarea></label>
+            <button class="button secondary small" type="submit">Save note</button>
+          </form>
+        </details>
+      </li>{{end}}</ol>{{else}}<p class="muted small">No notes yet.</p>{{end}}
+      <form method="post" action="/reports/{{.ID}}/notes" class="wfform">
+        <label><span>Add a note</span><textarea name="body" rows="3" maxlength="8000" placeholder="What you tried, what's next" required></textarea></label>
+        <button class="button small" type="submit">Add note</button>
+      </form>
+    </div>
+  </div>
 </section>
 </div>
 </div>

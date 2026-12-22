@@ -21,6 +21,31 @@
   const list = box.querySelector("[data-view-list]");
   const count = box.querySelector("[data-view-count]");
   const menu = box.querySelector("details");
+  // Server-side views (saved_views): shared between browsers. The local
+  // store stays for older views and offline exports; a server view of the
+  // same name wins.
+  let server = [];
+  const api = async (path, form) => {
+    try {
+      const res = await fetch(path, {
+        method: form ? "POST" : "GET",
+        headers: { Accept: "application/json", ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) },
+        body: form ? new URLSearchParams(form) : undefined,
+      });
+      const doc = await res.json().catch(() => null);
+      return res.ok ? { ok: true, doc } : { ok: false, error: doc?.error || "Request failed" };
+    } catch {
+      return { ok: false, error: "Network error" };
+    }
+  };
+  const loadServer = async () => {
+    const res = await api("/api/v1/views?page=" + encodeURIComponent(page));
+    if (res.ok && Array.isArray(res.doc?.views)) {
+      server = res.doc.views.filter((v) => v && typeof v.name === "string" && typeof v.query === "string")
+        .map((v) => ({ name: v.name, query: v.query, saved: v.created_at, id: v.id, server: true }));
+    }
+    render();
+  };
 
   const read = () => {
     try {
@@ -96,9 +121,13 @@
     s.timer = setTimeout(() => { s.textContent = ""; }, 4000);
   };
 
-  // The menu's list, from the views as stored now.
+  // The menu's list, from server views and local views as stored now.
   const render = () => {
-    const views = viewsOf(read(), page);
+    const local = viewsOf(read(), page);
+    const names = new Set(server.map((v) => v.name.trim().toLowerCase()));
+    const merged = [...server, ...local.filter((v) => !names.has(v.name.trim().toLowerCase()))]
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const views = merged;
     count.textContent = views.length ? String(views.length) : "";
     list.replaceChildren();
     if (!views.length) {
@@ -115,7 +144,7 @@
       const a = document.createElement("a");
       a.href = href(v);
       a.textContent = v.name;
-      a.title = v.name + "\nLoad: " + (clean(v.query) || "the page's defaults") + (v.cols ? ", with its columns" : "");
+      a.title = v.name + (v.server ? " (on the server)" : " (in this browser)") + "\nLoad: " + (clean(v.query) || "the page's defaults") + (v.cols ? ", with its columns" : "");
       if (clean(v.query) === now) a.setAttribute("aria-current", "true");
       a.addEventListener("click", () => putColumns(v));
       const btn = (label, cls, act) => {
@@ -127,7 +156,7 @@
         b.addEventListener("click", act);
         return b;
       };
-      row.append(a, btn("Rename", "rename", () => rename(v.name)), btn("Delete", "delete", () => remove(v.name)));
+      row.append(a, btn("Rename", "rename", () => rename(v)), btn("Delete", "delete", () => remove(v)));
       list.append(row);
     }
   };
@@ -166,36 +195,77 @@
   const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
   box.querySelector("[data-view-save]").addEventListener("click", async () => {
-    const name = await ask({ title: "Save view", text: "These filters, sort and columns, kept in this browser. A view with the same name is replaced.", value: "", ok: "Save" });
+    const name = await ask({ title: "Save view", text: "These filters, sort and columns, saved on the server and in this browser. A view with the same name is replaced.", value: "", ok: "Save" });
     if (!name) return;
-    const v = { name, query: here(), cols: columnsNow(), saved: new Date().toISOString() };
+    const query = here();
+    const v = { name, query, cols: columnsNow(), saved: new Date().toISOString() };
+    const res = await api("/api/v1/views", { name, page, query });
+    if (res.ok && res.doc?.name) {
+      server = [...server.filter((x) => !same(x.name, name)), { ...v, id: res.doc.id, saved: res.doc.created_at, server: true }];
+      // Keep one source of truth: remove an older local view of that name.
+      update((views) => views.filter((x) => !same(x.name, name)));
+      render();
+      say(`Saved “${name}” on the server`);
+      return;
+    }
     if (update((views) => {
       const rest = views.filter((x) => !same(x.name, name));
       if (rest.length >= PER_PAGE) { say(`At most ${PER_PAGE} views a page: delete one first`); return null; }
       return [...rest, v].sort((a, b) => a.name.localeCompare(b.name));
-    })) say(`Saved “${name}”`);
+    })) say(`Saved “${name}” in this browser (server: ${res.error})`);
   });
-  const rename = async (old) => {
+  const rename = async (view) => {
     menu.open = false;
+    const old = view.name;
     const name = await ask({ title: "Rename view", value: old, ok: "Rename" });
     if (!name || name === old) return;
+    if (view.server) {
+      const created = await api("/api/v1/views", { name, page, query: view.query });
+      if (!created.ok) { say(`Not renamed: ${created.error}`); return; }
+      const gone = await api(`/api/v1/views/${encodeURIComponent(view.id)}/delete`, {});
+      if (!gone.ok) { say(`Renamed, but the old name couldn't be removed: ${gone.error}`); await loadServer(); return; }
+      await loadServer();
+      say(`Renamed to “${name}” on the server`);
+      return;
+    }
     if (update((views) => {
       const rest = views.filter((x) => same(x.name, old) || !same(x.name, name)); // a view already called that is replaced
       return rest.map((x) => (same(x.name, old) ? { ...x, name } : x)).sort((a, b) => a.name.localeCompare(b.name));
     })) say(`Renamed to “${name}”`);
   };
-  const remove = async (name) => {
+  const remove = async (view) => {
     menu.open = false;
+    const name = view.name;
     if (!(await ask({ title: "Delete view", text: `Delete “${name}”? Its filters stay as they are on the page.`, ok: "Delete" }))) return;
+    if (view.server) {
+      const res = await api(`/api/v1/views/${encodeURIComponent(view.id)}/delete`, {});
+      if (!res.ok) { say(`Not deleted: ${res.error}`); return; }
+      server = server.filter((x) => x.id !== view.id);
+      update((views) => views.filter((x) => !same(x.name, name)));
+      render();
+      say(`Deleted “${name}”`);
+      return;
+    }
     if (update((views) => views.filter((x) => !same(x.name, name)))) say(`Deleted “${name}”`);
   };
 
-  box.querySelector("[data-view-export]").addEventListener("click", () => {
+  box.querySelector("[data-view-export]").addEventListener("click", async () => {
     const all = read();
     const views = {};
     for (const p of Object.keys(all).sort()) {
       const vs = viewsOf(all, p);
-      if (p.startsWith("/") && vs.length) views[p] = vs;
+      if (p.startsWith("/") && vs.length) views[p] = vs.map((v) => ({ name: v.name, query: v.query, cols: v.cols || null, saved: v.saved }));
+    }
+    const res = await api("/api/v1/views");
+    if (res.ok && Array.isArray(res.doc?.views)) {
+      for (const v of res.doc.views) {
+        if (typeof v?.page !== "string" || !v.page.startsWith("/")) continue;
+        const arr = views[v.page] || [];
+        if (!arr.some((x) => String(x.name).toLowerCase() === String(v.name).toLowerCase())) {
+          arr.push({ name: v.name, query: v.query, cols: null, saved: v.created_at });
+        }
+        views[v.page] = arr;
+      }
     }
     const n = Object.values(views).reduce((s, vs) => s + vs.length, 0);
     const blob = new Blob([JSON.stringify({ format: FORMAT, version: 1, exported: new Date().toISOString(), views }, null, 2) + "\n"],
@@ -251,4 +321,5 @@
   window.addEventListener("storage", (e) => { if (e.key === KEY) render(); });
   render();
   box.hidden = false;
+  loadServer();
 })();
