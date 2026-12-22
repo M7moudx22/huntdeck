@@ -374,7 +374,7 @@ func (s *server) startPoll(platformName, mode string) string {
 	if s.Poller == nil {
 		return "err=poll-disabled"
 	}
-	mode = oneOf(mode, "quick", "full", "web")
+	mode = oneOf(mode, "quick", "full", "web", "reports")
 	err := s.Poller.PollNow(canonicalPlatform(platformName), mode)
 	switch {
 	case errors.Is(err, store.ErrRunInProgress):

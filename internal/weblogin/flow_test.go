@@ -18,14 +18,18 @@ import (
 
 // loginSite is a sign-in in three pages: the email, then the password with
 // "Remember me", then a TOTP code, after which it sets a session cookie.
-func loginSite(t *testing.T, password, secret string) *httptest.Server {
+func loginSite(t *testing.T, password, secret string, prefill ...string) *httptest.Server {
 	t.Helper()
 	page := func(w http.ResponseWriter, body string) {
 		w.Header().Set("Content-Type", "text/html")
 		fmt.Fprintf(w, `<!doctype html><title>Sign in</title><body>%s</body>`, body)
 	}
 	form := func(action, field, extra string) string {
-		return `<form method="post" action="` + action + `"><input id="` + field + `" name="` + field + `" autofocus>` + extra + `</form>`
+		value := ""
+		if field == "email" && len(prefill) > 0 {
+			value = ` value="` + prefill[0] + `"` // the email it remembers
+		}
+		return `<form method="post" action="` + action + `"><input id="` + field + `" name="` + field + `"` + value + ` autofocus>` + extra + `</form>`
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -33,11 +37,11 @@ func loginSite(t *testing.T, password, secret string) *httptest.Server {
 		case "/login":
 			page(w, form("/password", "email", ""))
 		case "/password":
-			if r.Form.Get("email") != "" {
+			if r.Form.Get("email") == "hunter@example.com" {
 				page(w, form("/2fa", "password", `<input type="checkbox" id="remember" name="remember">`))
 				return
 			}
-			http.Error(w, "no email", http.StatusBadRequest)
+			page(w, `<p class="err">Unknown email</p>`)
 		case "/2fa":
 			if r.Form.Get("password") == "netfail" {
 				page(w, `<p class="err">Failed to fetch</p>`) // the page's own request failed
@@ -127,14 +131,19 @@ func TestFlow(t *testing.T) {
 		name, password string
 		wantErr        string // "" signs in
 		rejected       bool
+		prefill        []string // the email field's value as the page comes
 	}{
-		{"signs in", "hunter2", "", false},
-		{"a refused password is a rejection", "wrong", "Invalid email or password (after the password)", true},
-		{"a failed request isn't a rejection", "netfail", "Failed to fetch (after the password)", false},
+		{"signs in", "hunter2", "", false, nil},
+		// A site remembering the email fills it in: it's kept, or replaced
+		// when it's another.
+		{"email filled in already", "hunter2", "", false, []string{"hunter@example.com"}},
+		{"another email filled in", "hunter2", "", false, []string{"someone.else@example.com"}},
+		{"a refused password is a rejection", "wrong", "Invalid email or password (after the password)", true, nil},
+		{"a failed request isn't a rejection", "netfail", "Failed to fetch (after the password)", false, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := loginSite(t, "hunter2", secret)
+			srv := loginSite(t, "hunter2", secret, tt.prefill...)
 			account := &Account{Who: "test: login", Email: "hunter@example.com", Password: tt.password, TOTPSecret: secret, TOTPEnv: "TEST_TOTP"}
 			jar, _ := cookiejar.New(nil)
 			host := NewHost(Chrome{Headless: true})
@@ -154,6 +163,25 @@ func TestFlow(t *testing.T) {
 				t.Errorf("err %v (rejection %v), session %q; want %q, rejection %v", err, IsRejection(err), got, tt.wantErr, tt.rejected)
 			}
 		})
+	}
+}
+
+// A page that never moves on fails at the timeout, naming the step it
+// stayed at.
+func TestFlowStuck(t *testing.T) {
+	if _, err := browser.Find(""); err != nil {
+		t.Skip("no Chrome:", err)
+	}
+	srv := loginSite(t, "hunter2", "JBSWY3DPEHPK3PXP")
+	account := &Account{Who: "test: login", Email: "nobody@example.com", Password: "hunter2"}
+	host := NewHost(Chrome{Headless: true})
+	defer func() { _ = host.Close() }()
+	f := testFlow(srv, account)
+	f.Step = `document.getElementById('email') || document.querySelector('.err') ? 'email' : ''` // the refusal reads as the same page
+	f.Timeout, f.StepWait = 8*time.Second, 8*time.Second
+	err := f.Run(context.Background(), host, "stuck", nil)
+	if err == nil || !strings.Contains(err.Error(), "test: login: the page stayed at email") {
+		t.Errorf("err %v, want it stayed at email", err)
 	}
 }
 

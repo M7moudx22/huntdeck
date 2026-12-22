@@ -198,6 +198,14 @@ type analyticsPlatform struct {
 }
 
 // Pct shows a share, or a dash for none.
+// Per is an amount per report in the main currency, "—" for none.
+func (v analyticsView) Per(f float64) string {
+	if math.IsNaN(f) || v.Main == "" {
+		return "—"
+	}
+	return humanize.Money(f, v.Main)
+}
+
 func (analyticsView) Pct(f float64) string {
 	if math.IsNaN(f) {
 		return "—"

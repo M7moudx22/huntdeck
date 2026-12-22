@@ -114,7 +114,7 @@ func TestDuplicateOriginals(t *testing.T) {
 	}
 
 	_, body = e.do(c, "GET", "/reports/analytics?range=all", nil, nil)
-	for _, want := range []string{"Duplicates and their originals", "All duplicates", "By what you submitted", ">None<", ">N/A<"} {
+	for _, want := range []string{"Duplicates and their originals", "All duplicates", "By what you submitted", ">None<", ">N/A<", "Per report", "per non-duplicate"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("analytics page lacks %q", want)
 		}

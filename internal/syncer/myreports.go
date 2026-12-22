@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mdpsec/huntdeck/internal/platform"
+	"github.com/mdpsec/huntdeck/internal/store"
 )
 
 // The user's own reports (platform.ReportFetcher): listed in every full
@@ -85,6 +86,57 @@ func (s *Syncer) readReports(ctx context.Context, rf platform.ReportFetcher, pla
 type ReportsResult struct {
 	Reports, Changes, Gone int
 	Complete               bool
+}
+
+// ReportsRun reads p's reports now, recorded as a run in mode ModeReports
+// (the Reports page's Update all): the same check a poll makes, the list
+// read through and details read again only for reports that changed. It
+// takes the platform's poll lease like a poll, so the two never write at
+// once.
+func (s *Syncer) ReportsRun(ctx context.Context, p platform.Platform, trigger string) (store.Run, error) {
+	rf, ok := p.(platform.ReportFetcher)
+	if !ok || !rf.ReportsConfigured() {
+		return store.Run{}, fmt.Errorf("%s: reports need a login HuntDeck doesn't have", p.Name())
+	}
+	if enabled, _, err := s.store.ReportSync(ctx, p.Name()); err != nil {
+		return store.Run{}, err
+	} else if !enabled {
+		return store.Run{}, fmt.Errorf("%s: reading your reports is turned off in Settings", p.Name())
+	}
+	runID, err := s.store.StartRun(ctx, p.Name(), ModeReports, trigger, staleRunAfter)
+	if err != nil {
+		return store.Run{}, err
+	}
+	log := s.log.With("platform", p.Name(), "mode", ModeReports, "run", runID)
+	log.Info("reports check started")
+	reqs0, limited0 := p.Stats()
+	run := store.Run{ID: runID, Platform: p.Name(), Mode: ModeReports, Trigger: trigger}
+	stopTracking := s.trackRun(ctx, runID, p)
+	s.step(runID, "Your reports", 0)
+	res, readErr := s.readReports(ctx, rf, p.Name())
+	stopTracking()
+	reqs1, limited1 := p.Stats()
+	run.Requests, run.RateLimited, run.Changes = reqs1-reqs0, limited1-limited0, res.Changes
+	switch {
+	case ctx.Err() != nil:
+		run.Status, run.Error = store.RunFailed, store.RunInterrupted
+	case readErr != nil && res.Reports == 0:
+		run.Status, run.Error = store.RunFailed, readErr.Error()
+	case readErr != nil || !res.Complete:
+		run.Status = store.RunPartial
+		if readErr != nil {
+			run.Error = readErr.Error()
+		}
+	default:
+		run.Status = store.RunOK
+	}
+	if err := s.store.FinishRun(context.WithoutCancel(ctx), run); err != nil {
+		return run, fmt.Errorf("record reports check result: %w", err)
+	}
+	// Counts only: titles and programs stay out of logs.
+	log.Info("reports check finished", "status", run.Status, "reports", res.Reports, "changes", res.Changes, "gone", res.Gone,
+		"requests", run.Requests, "rate_limited", run.RateLimited, "err", run.Error)
+	return run, nil
 }
 
 // SyncReports reads p's reports now, outside a poll (the reports command).

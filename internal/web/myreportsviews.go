@@ -76,6 +76,10 @@ var reportColumns = columnPicker{Name: "reports", Label: "Customize", Icon: "gri
 // Columns is the list's column picker.
 func (reportsView) Columns() columnPicker { return reportColumns }
 
+// UpdateParams are the list's filters, which Update all posts so it can
+// come back to the same view.
+func (v reportsView) UpdateParams() []param { return v.Query.hidden("msg", "err") }
+
 // CSVURL is the list's CSV export, with its filters and sort.
 func (v reportsView) CSVURL() string {
 	keep := url.Values{}

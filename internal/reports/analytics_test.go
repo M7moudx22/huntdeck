@@ -46,6 +46,11 @@ func TestAnalyse(t *testing.T) {
 		a.Months[1].Earned != 100 || a.Months[2].Cumulative != 1100 || a.Months[2].Rejected != 1 || a.Months[2].Open != 1 {
 		t.Errorf("months %+v", a.Months)
 	}
+	// $1,100 earned by the five reports (the euro bounty is in another
+	// currency): per report, and per one of the four that aren't duplicates.
+	if a.EarnedPerReport != 220 || a.EarnedPerNonDuplicate != 275 {
+		t.Errorf("per report %v, per non-duplicate %v", a.EarnedPerReport, a.EarnedPerNonDuplicate)
+	}
 	if a.Agreement != (Agreement{Match: 1, Upgraded: 1, Changed: 1, NotRated: 1}) {
 		t.Errorf("agreement %+v", a.Agreement)
 	}
@@ -68,6 +73,15 @@ func TestAnalyse(t *testing.T) {
 	mar := Analyse(sample(), Range{From: day(3, 1).Add(-12 * time.Hour), To: now}, time.UTC, nil, now)
 	if mar.Reports != 2 || mar.Valid != 0 || !math.IsNaN(mar.DuplicateRate) == (mar.Decided == 0) || len(mar.Earned) != 1 || mar.Earned[0].Currency != "EUR" {
 		t.Errorf("March: %+v", mar)
+	}
+	// What March's reports earned, not what was paid in March (February's
+	// report's euros): nothing yet.
+	if mar.EarnedPerReport != 0 || mar.EarnedPerNonDuplicate != 0 {
+		t.Errorf("March per report %v, per non-duplicate %v", mar.EarnedPerReport, mar.EarnedPerNonDuplicate)
+	}
+	if none := Analyse(sample(), Range{From: day(3, 22), To: now}, time.UTC, nil, now); !math.IsNaN(none.EarnedPerReport) ||
+		!math.IsNaN(none.EarnedPerNonDuplicate) {
+		t.Errorf("no reports: per report %v, per non-duplicate %v", none.EarnedPerReport, none.EarnedPerNonDuplicate)
 	}
 	if len(mar.Months) != 1 || mar.ThisMonth != 2 {
 		t.Errorf("March months %d this month %d", len(mar.Months), mar.ThisMonth)

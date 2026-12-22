@@ -39,6 +39,9 @@ const (
 	// ModeWeb reads program stats from a platform's logged-in website
 	// (platform.WebSyncer): the browser sync, run on its own schedule.
 	ModeWeb = "web"
+	// ModeReports reads only the user's own reports (platform.ReportFetcher),
+	// now rather than at the next poll: the Reports page's Update all.
+	ModeReports = "reports"
 )
 
 // scopeRecheck is how long polls trust the platform's word that a scope
@@ -116,6 +119,9 @@ type Options struct {
 func (s *Syncer) Poll(ctx context.Context, p platform.Platform, o Options) (store.Run, error) {
 	if o.Mode == ModeWeb {
 		return s.WebSync(ctx, p, o.Trigger)
+	}
+	if o.Mode == ModeReports {
+		return s.ReportsRun(ctx, p, o.Trigger)
 	}
 	if o.Mode != ModeFull && o.Mode != ModeQuick {
 		return store.Run{}, fmt.Errorf("unknown poll mode %q", o.Mode)

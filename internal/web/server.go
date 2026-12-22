@@ -303,6 +303,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("POST /reports/import", s.reportsImport)
 	mux.HandleFunc("POST /reports/bulk", s.reportsBulk)
 	mux.HandleFunc("GET /reports/export.json", s.reportsExportJSON)
+	mux.HandleFunc("POST /reports/update", s.updateReports)
 	mux.HandleFunc("GET /reports/{id}", s.myReport)
 	mux.HandleFunc("POST /reports/{id}/notes", s.reportNoteAdd)
 	mux.HandleFunc("POST /reports/{id}/notes/{note}/edit", s.reportNoteEdit)
@@ -710,6 +711,8 @@ var flashMessages = map[string]string{
 	"report-saved":            "Report saved.",
 	"report-reset":            "The platform's values come back with the next sync.",
 	"report-deleted":          "Report deleted.",
+	"reports-updating":        "Checking these reports for updates: each platform's list is read now, and the reports that changed are read again. New activity shows here in a minute or two.",
+	"reports-updating-some":   "Checking these reports for updates, except on a platform being polled right now: that poll checks them if it's due to (an hour after the last check). New activity shows here in a minute or two.",
 	"invite-accepting":        "Accepting: the platform is slow to answer (it may be signing in). Refresh in a minute; the program refreshes once it's accepted.",
 	"recon-queued":            "Enumeration queued. A worker picks it up as soon as it checks in (usually seconds); this page updates itself.",
 	"recon-all-active":        "Every program that matches already has a run queued, running or paused. The worker is working through them; Stop all or Delete all jobs above starts the queue over.",
@@ -763,4 +766,6 @@ var flashErrors = map[string]string{ //nolint:gosec // flash message keys, not c
 	"recon-worker-gone":   "That worker is already gone. Refresh the page to see the current list.",
 	"source-test-failed":  "The custom source couldn't be read; its history has the reason.",
 	"source-no-test":      "Testing isn't available in this process.",
+	"reports-busy":        "Those platforms are being polled right now: Update all again once the poll ends (Settings shows it).",
+	"reports-none":        "None of these reports is read from a platform: there's nothing to update.",
 }

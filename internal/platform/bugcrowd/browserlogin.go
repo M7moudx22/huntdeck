@@ -19,7 +19,8 @@ const WebHome = defaultBaseURL + "/dashboard"
 // browserLogin signs in with Chrome, in the shared login browser, as a
 // person would on Bugcrowd's Okta page: the email with "Remember me"
 // ticked, the password, then the authenticator app's code (Bugcrowd may
-// ask which authenticator first). The browser's profile remembers the
+// ask which authenticator first, or for a passkey, from which it switches
+// to the app). The browser's profile remembers the
 // device, so later logins may skip steps; its cookies (bugcrowd.com, the
 // identity service and Okta) are kept in the jar, saved across restarts.
 func (c *Client) browserLogin(ctx context.Context) error {
@@ -27,8 +28,8 @@ func (c *Client) browserLogin(ctx context.Context) error {
 		Who:   who,
 		Start: c.base.String() + "/user/sign_in",
 		// "email", "emailpw" (email and password on one form), "password",
-		// "choose" (pick the authenticator), "code"; "error:" and Okta's
-		// message.
+		// "choose" (pick the authenticator), "switch" (a passkey asked for:
+		// verify with something else), "code"; "error:" and Okta's message.
 		Step: `(() => {
 			if (location.protocol === 'chrome-error:') return 'neterror';
 			const shown = e => !!e && e.getClientRects().length > 0;
@@ -41,10 +42,13 @@ func (c *Client) browserLogin(ctx context.Context) error {
 				if (vis('input[name=identifier]')) return vis('input[name="credentials.passcode"]') ? 'emailpw' : 'email';
 				if (vis('input[name="credentials.passcode"][type=password]')) return 'password';
 				if (vis('input[name="credentials.passcode"]')) return 'code';
-				if ([...document.querySelectorAll('.authenticator-row a, .authenticator-row button, [data-se=authenticator-button]')].some(shown)) return 'choose';
+				if (` + bcPicks + `.length) return 'choose';
+				if (` + bcSwitch + `) return 'switch';
 				return '';
 			})();
-			return step && err ? 'error:' + err : step;
+			// The passkey page's own failure ("The operation either timed
+			// out or was not allowed") is why it's switched away from.
+			return step && err && step !== 'switch' ? 'error:' + err : step;
 		})()`,
 		StepWait: 90 * time.Second,
 		Timeout:  4 * time.Minute,
@@ -82,14 +86,37 @@ func (c *Client) browserLogin(ctx context.Context) error {
 				p.Remember(ctx)
 				return p.Press(ctx)
 			}},
+			// Okta asks for a passkey (security key or biometric) first
+			// where the account has one: Chrome can't give it, so another
+			// method is picked instead.
+			"switch": {Sends: "the switch to another method", Repeatable: true, Do: func(ctx context.Context, p weblogin.Page) error {
+				var ok bool
+				if err := p.Eval(ctx, `(() => { const l = `+bcSwitch+`; if (!l) return false; l.setAttribute('data-huntdeck', 'switch'); return true })()`, &ok); err != nil {
+					return err
+				}
+				if !ok {
+					return errors.New("the passkey page has no other method to pick")
+				}
+				return p.Click(ctx, `[data-huntdeck=switch]`)
+			}},
 			"choose": {Sends: "the choice of authenticator", Repeatable: true, Do: func(ctx context.Context, p weblogin.Page) error {
 				// The authenticator app, by its row's name: Google
 				// Authenticator, or "Bugcrowd Legacy OTP" from before Okta.
+				// A row is the Select button's nearest container that
+				// names the method.
 				var ok bool
 				err := p.Eval(ctx, `(() => {
-					const rows = [...document.querySelectorAll('.authenticator-row, [data-se=authenticator-row]')];
-					const row = rows.find(r => /otp|authenticator|google/i.test(r.innerText) && !/okta verify|email|phone|sms|voice|security key|biometric/i.test(r.innerText));
-					const b = row && [...row.querySelectorAll('[data-se=authenticator-button], a, button')].find(e => e.getClientRects().length > 0);
+					const rowOf = b => {
+						let r = b.closest('.authenticator-row, [data-se=authenticator-row]');
+						for (let e = b, i = 0; !r && e && i < 6; e = e.parentElement, i++) {
+							if (e.innerText.trim() !== b.innerText.trim()) r = e;
+						}
+						return r || b;
+					};
+					const b = `+bcPicks+`.find(b => {
+						const t = rowOf(b).innerText;
+						return /otp|authenticator|google/i.test(t) && !/okta verify|email|phone|sms|voice|security key|biometric|passkey/i.test(t);
+					});
 					if (!b) return false;
 					b.setAttribute('data-huntdeck', 'pick');
 					return true;
@@ -134,6 +161,16 @@ func (c *Client) fillEmail(ctx context.Context, p weblogin.Page) error {
 	p.Remember(ctx)
 	return nil
 }
+
+// bcPicks is a script's list of the visible buttons on Okta's "Verify
+// it's you with a security method" page: each method's Select.
+const bcPicks = `[...document.querySelectorAll('.authenticator-row a, .authenticator-row button, [data-se=authenticator-button], a, button')]
+	.filter(e => e.getClientRects().length > 0 && (e.closest('.authenticator-row, [data-se=authenticator-button]') || /^select$/i.test(e.innerText.trim())))`
+
+// bcSwitch is a script's visible "Verify with something else" link, or
+// null.
+const bcSwitch = `[...document.querySelectorAll('[data-se=switchAuthenticator], a, button')]
+	.find(e => e.getClientRects().length > 0 && (e.matches('[data-se=switchAuthenticator]') || /verify with something else/i.test(e.innerText)))`
 
 // jsString quotes s for a script.
 func jsString(s string) string { return fmt.Sprintf("%q", s) }

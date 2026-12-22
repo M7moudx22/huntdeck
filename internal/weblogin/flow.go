@@ -158,7 +158,7 @@ func (f Flow) next(ctx context.Context, p Page, after string) (string, error) {
 			return at, nil
 		}
 		if err := f.pause(ctx, 700*time.Millisecond); err != nil {
-			return "", err
+			return "", fmt.Errorf("%s: the page stayed at %s: %w", f.Who, cmp.Or(after, "the start"), err)
 		}
 	}
 }
@@ -209,7 +209,9 @@ type Page struct{ *browser.Page }
 
 // Fill clicks a field and types text into it key by key, then checks the
 // field holds it: a lost or changed keystroke would read as a wrong
-// password.
+// password. A field the site filled in already (an email it remembers
+// from the last sign-in) is left as it is when it holds the text, and
+// emptied first when it holds something else.
 func (p Page) Fill(ctx context.Context, selector, text string) error {
 	if err := p.Click(ctx, selector); err != nil {
 		return err
@@ -217,17 +219,35 @@ func (p Page) Fill(ctx context.Context, selector, text string) error {
 	if err := p.Focus(ctx, selector); err != nil { // in case the click landed on a label
 		return err
 	}
+	q, _ := json.Marshal(selector)
+	want, _ := json.Marshal(text)
+	holds := "document.querySelector(" + string(q) + ").value === " + string(want)
+	var same, empty bool
+	if err := p.Eval(ctx, holds, &same); err != nil {
+		return err
+	}
+	if same {
+		return sleep(ctx, 600*time.Millisecond)
+	}
+	if err := p.Eval(ctx, "document.querySelector("+string(q)+").value === ''", &empty); err != nil {
+		return err
+	}
+	if !empty {
+		if err := p.Clear(ctx); err != nil {
+			return err
+		}
+	}
 	if err := p.Type(ctx, text, 70*time.Millisecond); err != nil {
 		return err
 	}
-	var same bool
-	q, _ := json.Marshal(selector)
-	want, _ := json.Marshal(text)
-	if err := p.Eval(ctx, "document.querySelector("+string(q)+").value === "+string(want), &same); err != nil {
+	if err := p.Eval(ctx, holds, &same); err != nil {
 		return err
 	}
 	if !same {
-		return fmt.Errorf("typing into %s: the field doesn't hold what was typed", selector)
+		var got, typed int
+		_ = p.Eval(ctx, "document.querySelector("+string(q)+").value.length", &got)
+		typed = len([]rune(text))
+		return fmt.Errorf("typing into %s: the field doesn't hold what was typed (%d characters for %d)", selector, got, typed)
 	}
 	return sleep(ctx, 600*time.Millisecond)
 }

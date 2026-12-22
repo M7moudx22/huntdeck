@@ -66,6 +66,7 @@ curl -s "http://127.0.0.1:8080/api/v1/diagnostics"   # counts and sizes, no secr
 curl -s "http://127.0.0.1:8080/metrics"   # the same counts as Prometheus gauges
 curl -s "http://127.0.0.1:8080/api/v1/status"
 curl -s -X POST "http://127.0.0.1:8080/api/v1/poll/hackerone?mode=quick"
+curl -s -X POST "http://127.0.0.1:8080/api/v1/poll/bugcrowd?mode=reports"   # only your reports, now (Update all)
 ```
 
 **Test credentials.** Some programs hand out test accounts on their own

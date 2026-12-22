@@ -89,6 +89,31 @@ func (d *DB) Migrate(ctx context.Context, migs []Migration, backupDir string, lo
 	if current > latest {
 		return 0, fmt.Errorf("database schema is version %d but this HuntDeck build only knows up to %d; upgrade HuntDeck", current, latest)
 	}
+	// Forks may have shipped different migrations with the same number. Never
+	// infer compatibility from MAX(version), even when nothing is pending.
+	rows, err := d.R.QueryContext(ctx, `SELECT version, name FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		return 0, fmt.Errorf("read migration history: %w", err)
+	}
+	for rows.Next() {
+		var version int
+		var name string
+		if err := rows.Scan(&version, &name); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		if version < 1 || version > latest || migs[version-1].Name != name {
+			_ = rows.Close()
+			return 0, fmt.Errorf("database migration history differs at version %04d; use the build that created this database and export your data before switching forks", version)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
 	if current == latest {
 		return 0, nil
 	}

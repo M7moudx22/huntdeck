@@ -13,6 +13,7 @@
   <div class="activef">
     <span class="total">{{num .Pager.Total}} {{if and .OpenOnly (not .Pills)}}open {{end}}{{plural .Pager.Total "report" "reports"}}</span>
     {{template "pills" .}}
+    {{- if .CanUpdate}}<form class="quick" method="post" action="/reports/update">{{range .UpdateParams}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<button class="button secondary small mrefresh" type="submit" title="Check the platforms for changes to the reports in this view now, rather than at the next poll: each platform's list is read, and only the reports that changed are read again"><svg class="i"><use href="#i-refresh"/></svg> Update all</button></form>{{end}}
   </div>
 {{if .Rows}}
   <form id="reports-bulk" method="post" action="/reports/bulk" class="bulkbar">

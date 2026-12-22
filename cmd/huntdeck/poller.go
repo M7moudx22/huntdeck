@@ -49,6 +49,9 @@ func (b *backgroundPoller) PollNow(platformName, mode string) error {
 	if ws, ok := target.Platform.(platform.WebSyncer); mode == syncer.ModeWeb && (!ok || !ws.WebSyncConfigured()) {
 		return web.ErrUnknownPlatform
 	}
+	if rf, ok := target.Platform.(platform.ReportFetcher); mode == syncer.ModeReports && (!ok || !rf.ReportsConfigured()) {
+		return web.ErrUnknownPlatform
+	}
 	if !b.sched.Enabled(platformName) {
 		return web.ErrPlatformDisabled
 	}

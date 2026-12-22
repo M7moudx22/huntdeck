@@ -29,7 +29,7 @@ type programRow struct {
 type programTrends struct {
 	Received spark // reports received in 90 days (HackerOne's daily stats)
 	Paid     spark // bounties paid in 90 days (HackerOne's daily stats)
-	Resolved spark // reports resolved in 90 days (Hacktivity, CrowdStream)
+	Resolved spark // valid reports in 90 days: resolved (Hacktivity), accepted (CrowdStream) or estimated
 }
 
 // spark is a chart of a number over the last 90 days, stock-site style.
@@ -116,13 +116,14 @@ func (s *server) programRows(ctx context.Context, items []store.ProgramListItem,
 		if it.Reports90dIsEstimate() {
 			receivedValue = func(n float64) string { return "≈" + count(n) }
 		}
-		metrics := struct{ received, paid, paidEst, resolved, validEst trendMetric }{
+		metrics := struct{ received, paid, paidEst, resolved, accepted, validEst trendMetric }{
 			received: trendMetric{value: receivedValue, words: "reports received in 90 days", heading: "Reports received · 90 days"},
 			paid: trendMetric{value: func(n float64) string { return humanize.MoneyFull(n, it.StatsCurrency) }, words: "paid in 90 days",
 				heading: "Bounties paid · 90 days"},
 			paidEst: trendMetric{value: func(n float64) string { return "≈" + humanize.Money(n, it.StatsCurrency) }, words: "paid in 90 days (estimate)",
 				heading: "Bounties paid · 90 days, estimated"},
 			resolved: trendMetric{value: count, words: "resolved in 90 days", heading: "Valid reports · 90 days"},
+			accepted: trendMetric{value: count, words: "accepted in 90 days", heading: "Valid reports · 90 days"},
 			validEst: trendMetric{value: func(n float64) string { return "≈" + count(n) }, words: "valid in 90 days (estimate)",
 				heading: "Valid reports · 90 days, estimated"},
 		}
@@ -161,6 +162,8 @@ func (s *server) programRows(ctx context.Context, items []store.ProgramListItem,
 			t.Paid = collectingSpark(totals.Paid[it.ID], it.StartedAt, metrics.paidEst, "bounties paid", it.Platform)
 		}
 		switch {
+		case it.Accepted90d != nil: // Valid90d: accepted, where the platform lists them
+			t.Resolved = b(counted.accepted, metrics.accepted)
 		case it.Resolved90dEstimated:
 			// Received × the share accepted, as the estimate is, each day.
 			t.Resolved = b(validDays(receivedDays, totals.Accepted[it.ID], totals.Reports[it.ID]), metrics.validEst)

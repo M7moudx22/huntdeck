@@ -158,32 +158,34 @@ func (s *server) apiMyReports(w http.ResponseWriter, r *http.Request) {
 // null when there are none; money is per currency, and the months,
 // severities and programs' earnings are in main_currency.
 type apiReportsAnalyticsJSON struct {
-	Range          apiAnalyticsRange      `json:"range"`
-	Reports        int                    `json:"reports"`
-	Open           int                    `json:"open"`
-	Decided        int                    `json:"decided"`
-	Valid          int                    `json:"valid"`
-	Duplicates     int                    `json:"duplicates"`
-	Informative    int                    `json:"informative"`
-	Rejected       int                    `json:"rejected"`
-	Acceptance     *float64               `json:"acceptance"`
-	DuplicateRate  *float64               `json:"duplicate_rate"`
-	Earned         []apiAmount            `json:"earned"`
-	MainCurrency   string                 `json:"main_currency"`
-	PerWeek        float64                `json:"reports_per_week"`
-	PerMonth       float64                `json:"reports_per_month"`
-	EarnedPerMonth float64                `json:"earned_per_month"`
-	EffortMinutes  int                    `json:"effort_minutes"`
-	EffortReports  int                    `json:"effort_reports"`
-	EffortEarned   float64                `json:"effort_earned"`
-	EarnedPerHour  float64                `json:"earned_per_hour"`
-	Months         []apiAnalyticsMonth    `json:"months"`
-	Severities     []apiAnalyticsSeverity `json:"severities"`
-	Agreement      apiAnalyticsAgreement  `json:"severity_agreement"`
-	Originals      apiAnalyticsOriginals  `json:"duplicate_originals"`
-	Times          apiReportTimes         `json:"times"`
-	Platforms      []apiAnalyticsPlatform `json:"platforms"`
-	Programs       []apiAnalyticsProgram  `json:"programs"`
+	Range                 apiAnalyticsRange      `json:"range"`
+	Reports               int                    `json:"reports"`
+	Open                  int                    `json:"open"`
+	Decided               int                    `json:"decided"`
+	Valid                 int                    `json:"valid"`
+	Duplicates            int                    `json:"duplicates"`
+	Informative           int                    `json:"informative"`
+	Rejected              int                    `json:"rejected"`
+	Acceptance            *float64               `json:"acceptance"`
+	DuplicateRate         *float64               `json:"duplicate_rate"`
+	Earned                []apiAmount            `json:"earned"`
+	MainCurrency          string                 `json:"main_currency"`
+	PerWeek               float64                `json:"reports_per_week"`
+	PerMonth              float64                `json:"reports_per_month"`
+	EarnedPerMonth        float64                `json:"earned_per_month"`
+	EarnedPerReport       *float64               `json:"earned_per_report"`
+	EarnedPerNonDuplicate *float64               `json:"earned_per_non_duplicate"`
+	EffortMinutes         int                    `json:"effort_minutes"`
+	EffortReports         int                    `json:"effort_reports"`
+	EffortEarned          float64                `json:"effort_earned"`
+	EarnedPerHour         float64                `json:"earned_per_hour"`
+	Months                []apiAnalyticsMonth    `json:"months"`
+	Severities            []apiAnalyticsSeverity `json:"severities"`
+	Agreement             apiAnalyticsAgreement  `json:"severity_agreement"`
+	Originals             apiAnalyticsOriginals  `json:"duplicate_originals"`
+	Times                 apiReportTimes         `json:"times"`
+	Platforms             []apiAnalyticsPlatform `json:"platforms"`
+	Programs              []apiAnalyticsProgram  `json:"programs"`
 }
 
 type apiAnalyticsRange struct {
@@ -268,6 +270,15 @@ type apiAnalyticsProgram struct {
 	Theirs     apiPublishedTimes `json:"published_times"`
 }
 
+// moneyJSON is an amount to the cent, or null for NaN.
+func moneyJSON(f float64) *float64 {
+	if math.IsNaN(f) {
+		return nil
+	}
+	f = math.Round(f*100) / 100
+	return &f
+}
+
 func rateJSON(f float64) *float64 {
 	if math.IsNaN(f) {
 		return nil
@@ -316,6 +327,7 @@ func (s *server) apiReportsAnalytics(w http.ResponseWriter, r *http.Request) {
 		MainCurrency: a.Main, PerWeek: math.Round(a.PerWeek*100) / 100, PerMonth: math.Round(a.PerMonth*100) / 100,
 		EarnedPerMonth: math.Round(a.EarnedPerMonth*100) / 100, EffortMinutes: a.EffortMinutes, EffortReports: a.EffortReports,
 		EffortEarned: math.Round(a.EffortEarned*100) / 100, EarnedPerHour: math.Round(a.EarnedPerHour()*100) / 100, Times: timesJSON(a.Times),
+		EarnedPerReport: moneyJSON(a.EarnedPerReport), EarnedPerNonDuplicate: moneyJSON(a.EarnedPerNonDuplicate),
 		Agreement: apiAnalyticsAgreement{a.Agreement.Match, a.Agreement.Upgraded, a.Agreement.Downgraded, a.Agreement.Changed, a.Agreement.NotRated, a.Agreement.Unknown},
 		Originals: originalsJSON(a.Originals),
 		Months:    []apiAnalyticsMonth{}, Severities: []apiAnalyticsSeverity{}, Platforms: []apiAnalyticsPlatform{}, Programs: []apiAnalyticsProgram{}}

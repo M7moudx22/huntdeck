@@ -85,6 +85,17 @@ svg.bc-months { display: block; width: 100%; height: 18px; margin-top: 4px; over
    style, not the Hunt board's. */
 .aboard .panel-head h2 { color: var(--text-2); font-size: 11.5px; letter-spacing: .07em; text-transform: uppercase; }
 .aboard .stats { margin-bottom: 0; }
+/* Seven totals: narrower tiles keep them on one row where a 1,000px page
+   has room (the phone layout keeps its two columns). */
+@media (min-width: 701px) { .stats.astats { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); } .astats .stat { padding-inline: 16px; } }
+/* Short of room for seven: four and three (the money together below), then
+   two a row, the last one alone across the box. */
+.aboard [data-box="totals"] { container: totals / inline-size; }
+@container totals (max-width: 895px) { .stats.astats { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@container totals (max-width: 520px) {
+  .stats.astats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .astats .stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
 .atable { width: 100%; border-collapse: collapse; }
 @media (max-width: 700px) {
   .aboard .panel-head { flex-wrap: wrap; }

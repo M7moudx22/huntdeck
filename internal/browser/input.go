@@ -106,6 +106,21 @@ func (p *Page) Type(ctx context.Context, text string, perKey time.Duration) erro
 	return nil
 }
 
+// Clear empties the focused field the way a person does: selects what it
+// holds and presses Backspace, so the page sees the edit.
+func (p *Page) Clear(ctx context.Context) error {
+	if err := p.Eval(ctx, `(() => { const e = document.activeElement; if (e && e.select) e.select() })()`, nil); err != nil {
+		return err
+	}
+	for _, typ := range []string{"rawKeyDown", "keyUp"} {
+		if err := p.key(ctx, map[string]any{"type": typ, "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8,
+			"nativeVirtualKeyCode": 8}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Press presses Enter.
 func (p *Page) Press(ctx context.Context) error {
 	for _, typ := range []string{"keyDown", "keyUp"} {

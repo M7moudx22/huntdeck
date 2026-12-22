@@ -303,6 +303,38 @@ version.
   the response; the Results page narrows its hosts by
   class too, sorts either list by any header, and links each host to the
   live site.
+- Programs: **Valid reports** in the last 90 days counts Bugcrowd programs'
+  accepted reports, resolved or not, as the program page's Accepted · 90 days
+  does. It counted only the resolved ones, which missed most of a program's
+  recent valid reports where it resolves them slowly. Its chart, its sort,
+  the program page's header and the CSV's `valid_reports_90d` follow; the
+  API's `resolved_90d` and `accepted_90d` are unchanged.
+
+## v1.7.0 (2026-12-11)
+
+- Analytics: a **Per report** tile, what the range's reports earned per
+  report submitted, with the same per report that isn't a duplicate below
+  (the analytics API's `earned_per_report` and `earned_per_non_duplicate`).
+- Security: built with Go 1.27.5 and `golang.org/x/net` v0.64.0, which fix
+  advisories in `net/http`, HTTP/2, `mime/multipart` and `encoding/json`.
+
+## v1.6.0 (2026-12-10)
+
+- Reports: **Update all** checks the platforms of the reports in view for
+  changes now, rather than at the next poll (each platform's list is read,
+  and only the reports that changed are read again). The poll API takes
+  `mode=reports` for the same.
+- Top bar: a page's buttons no longer slide under the search on a
+  narrower window (Reports' Analytics at about 1270px): the search narrows
+  first, "Updated" gives way, and Reports drops its button labels sooner.
+- Website logins no longer fail at the email when the site fills it in
+  from the last sign-in ("the field doesn't hold what was typed"): a field
+  holding the right value is kept, and one holding another is emptied
+  before typing. Bugcrowd's login met it once "Remember me" had been
+  ticked.
+- Bugcrowd: when Okta asks for a passkey (security key or biometric)
+  first, the login picks "Verify with something else" and the
+  authenticator app, rather than waiting until it times out.
 - Duplicates show the report they duplicate, where the platform says:
   HackerOne its ID and, with the website login, its severity, CVSS score,
   state and submission date (the report page's "Duplicate of" box);

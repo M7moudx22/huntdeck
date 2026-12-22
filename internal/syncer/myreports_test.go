@@ -75,3 +75,49 @@ func TestPollReadsReports(t *testing.T) {
 		t.Errorf("read reports while turned off")
 	}
 }
+
+// A reports run (Update all) reads only the reports, within the hour of
+// the last read too: details only for those that changed. It holds the
+// poll lease, keeps the listing out of it, and refuses a platform whose
+// reports are turned off.
+func TestReportsRun(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.seed()
+	rp := &fake.Reporting{Platform: e.fake}
+	day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	rp.Reports = []platform.Report{
+		{Key: "1", ProgramHandle: "acme", Title: "XSS", State: platform.ReportNew, SubmittedAt: day, Marker: "a"},
+		{Key: "2", ProgramHandle: "globex", Title: "IDOR", State: platform.ReportNew, SubmittedAt: day, Marker: "b"},
+	}
+	ctx := context.Background()
+	run := func() store.Run {
+		t.Helper()
+		e.clock = e.clock.Add(time.Minute)
+		r, err := e.sync.Poll(ctx, rp, Options{Mode: ModeReports, Trigger: "manual"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// The listing would fail: a reports run never asks for it.
+	e.fake.FailListing(errors.New("listing down"), false)
+	if r := run(); r.Status != store.RunOK || r.Mode != ModeReports || r.ProgramsSeen != 0 || len(rp.Detailed) != 2 || r.Changes == 0 {
+		t.Fatalf("first: %+v, details %v", r, rp.Detailed)
+	}
+	// A minute later (a quick poll wouldn't read them yet), one changed.
+	rp.Reports[1].State, rp.Reports[1].Marker = platform.ReportTriaged, "b2"
+	if r := run(); r.Status != store.RunOK || len(rp.Detailed) != 1 || rp.Detailed[0] != "2" {
+		t.Errorf("second: %s, details %v, want only the changed one", r.Status, rp.Detailed)
+	}
+	last, err := e.store.LastRun(ctx, "fake", ModeReports)
+	if err != nil || last == nil || last.Status != store.RunOK {
+		t.Errorf("last reports run %+v %v", last, err)
+	}
+	if err := e.store.SetReportsEnabled(ctx, "fake", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.sync.Poll(ctx, rp, Options{Mode: ModeReports, Trigger: "manual"}); err == nil {
+		t.Error("a reports run read reports turned off in Settings")
+	}
+}

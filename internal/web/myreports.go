@@ -224,6 +224,7 @@ type reportsView struct {
 	EarnedYTD []reports.Amount
 	Year      int
 	Synced    bool // any platform's reports were read
+	CanUpdate bool // Update all: this process can poll
 }
 
 // SortURL is the list sorted by key (again: turned around).
@@ -307,6 +308,7 @@ func (s *server) myReports(w http.ResponseWriter, r *http.Request) {
 		v.Rows = append(v.Rows, s.reportRow(rep, now, quiet))
 	}
 	v.OpenOnly = f.group == "open"
+	v.CanUpdate = v.Synced && s.Poller != nil
 
 	// The filter rail. Status is one choice, Open by default; the rest
 	// take several.
@@ -588,4 +590,67 @@ func (s *server) quietAfter(ctx context.Context) (int, time.Duration) {
 		days = reports.DefaultQuietDays
 	}
 	return days, time.Duration(days) * 24 * time.Hour
+}
+
+// updateReports (Update all) checks the platforms of the reports in the
+// posted view for changes now: a reports run (mode reports) of each, in
+// the background. A platform being polled is left to its poll.
+func (s *server) updateReports(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	ctx := r.Context()
+	q := url.Values{}
+	for k, vs := range r.PostForm {
+		if k != "msg" && k != "err" && k != "page" {
+			q[k] = vs
+		}
+	}
+	back := func(flash string) {
+		u := "/reports?"
+		if len(q) > 0 {
+			u += q.Encode() + "&"
+		}
+		http.Redirect(w, r, u+flash, http.StatusSeeOther)
+	}
+	all, err := s.Store.MyReports(ctx, store.ReportFilter{})
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	now := s.Store.Now()
+	_, quiet := s.quietAfter(ctx)
+	f := reportQueryFrom(q, "open", s.shownZone(), now, quiet)
+	var plats []string
+	for _, rep := range all {
+		if rep.Source == store.ReportFromPlatform && f.match(rep, "") && !slices.Contains(plats, rep.Platform) {
+			plats = append(plats, rep.Platform)
+		}
+	}
+	if len(plats) == 0 {
+		back("err=reports-none")
+		return
+	}
+	slices.Sort(plats)
+	started, busy := 0, 0
+	for _, p := range plats {
+		switch s.startPoll(p, "reports") {
+		case "msg=poll-started":
+			started++
+		case "err=poll-running":
+			busy++
+		}
+	}
+	switch {
+	case started > 0 && busy > 0:
+		back("msg=reports-updating-some")
+	case started > 0:
+		back("msg=reports-updating")
+	case busy > 0:
+		back("err=reports-busy")
+	default:
+		back("err=poll-unknown")
+	}
 }

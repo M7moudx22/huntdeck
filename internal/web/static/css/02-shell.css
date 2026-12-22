@@ -73,7 +73,7 @@
 
 .content { min-width: 0; display: flex; flex-direction: column; }
 .topbar {
-  position: sticky; top: var(--db-h); z-index: 5; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 640px) minmax(0, 1fr); align-items: center; gap: 16px; height: 56px; padding: 0 28px;
+  position: sticky; top: var(--db-h); z-index: 5; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, max(200px, min(640px, calc(100% - 2 * (240px + 16px))))) minmax(0, 1fr); align-items: center; gap: 16px; height: 56px; padding: 0 28px;
   border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(10px);
 }
 .omni { position: relative; display: flex; align-items: center; }
@@ -86,11 +86,17 @@
 /* The two sides are always the same width, so the search sits in the same
    spot on every page whatever buttons a page adds. Short of room, the
    right side drops "Updated", then its buttons' labels (icons stay;
-   the labels are still read out, as the buttons' names). */
+   the labels are still read out, as the buttons' names), and the search
+   narrows (down to 200px) so each side keeps 240px: five icon buttons,
+   the most a page has (Reports), rather than one sliding under it. */
 .tb-right { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; container: tb-right / inline-size; }
 @container tb-right (max-width: 480px) { .tb-right .updated { display: none; } }
 @container tb-right (max-width: 380px) { .tb-right .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } } /* still the button's name */
-.tb-right .updated { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+/* Three links of a page's own and the column and theme menus (Reports)
+   take about 530px with their labels: they drop them sooner. */
+@container tb-right (max-width: 540px) { .tb-right:has(> .tb-btn + .tb-btn + .tb-btn) .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } }
+.tb-right .updated { min-width: 0; overflow: hidden; color: var(--muted); font-size: 12.5px; white-space: nowrap; text-overflow: ellipsis; }
+.tb-right > :not(.updated) { flex: none; } /* short of room, "Updated" gives way rather than a button sliding under the search */
 
 .page { width: 100%; padding: 22px 28px 48px; }
 
