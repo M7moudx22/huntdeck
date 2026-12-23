@@ -7,6 +7,7 @@
     <h2>Subdomains</h2>
     {{if .Online}}<span class="chip recon-on">worker online</span>{{else}}<span class="chip recon-off">worker offline</span>{{end}}
     <span class="grow"></span>
+    {{if not readOnly}}<a class="button secondary small" href="/programs/{{$p.Platform}}/{{$p.Handle}}/recon/preview">Preview recon plan</a>{{end}}
     {{if and (not readOnly) (not $p.RemovedAt) (eq $p.State "open")}}
     <form method="post" action="/recon/start">
       <input type="hidden" name="program" value="{{$p.Platform}}/{{$p.Handle}}">

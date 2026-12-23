@@ -128,14 +128,14 @@ func (s *server) reconSchedulesDue(ctx context.Context) (int, error) {
 		if !plan.hasWork() {
 			continue
 		}
-		if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: p.ID, Kind: store.ReconProgramJob,
-			Targets: plan.Domains, Probes: plan.Probes, CIDRs: plan.CIDRs, Patterns: plan.Patterns}); err != nil {
+		queued, err := s.Store.QueueReconSchedule(ctx, store.ReconJob{ProgramID: p.ID, Kind: store.ReconProgramJob,
+			Targets: plan.Domains, Probes: plan.Probes, CIDRs: plan.CIDRs, Patterns: plan.Patterns}, now)
+		if err != nil {
 			return created, err
 		}
-		if err := s.Store.MarkReconScheduleQueued(ctx, p.ID, now); err != nil {
-			return created, err
+		if queued {
+			created++
 		}
-		created++
 	}
 	return created, nil
 }

@@ -62,7 +62,7 @@ func TestReconProbeFiles(t *testing.T) {
 	if res.StatusCode != http.StatusAccepted {
 		t.Fatalf("queue = %d: %s", res.StatusCode, body)
 	}
-	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	_, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
 	var claim apiReconClaimJSON
 	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
 		t.Fatalf("claim = %s", body)
@@ -86,7 +86,7 @@ func TestReconProbeFiles(t *testing.T) {
 		t.Fatalf("complete = %d: %s", res.StatusCode, body)
 	}
 
-	res, body = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID), nil, nil)
+	_, body = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID), nil, nil)
 	for _, want := range []string{"Example", "nginx", "192.0.2.10", "1256", "www.acme.example.cdn.example",
 		">Port<", ">443<", "/probe/0/shot", "/probe/0/response", "probe-slides", "probe-slides-next"} {
 		if !strings.Contains(body, want) {
@@ -138,7 +138,7 @@ func TestReconProbeFiles(t *testing.T) {
 		t.Errorf("missing screenshot Cache-Control = %q; want no-store", res.Header.Get("Cache-Control"))
 	}
 	// A host's directory supplies a preview when its own file is empty.
-	res, body = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID), nil, nil)
+	_, body = e.do(c, http.MethodGet, "/recon/"+itoa(job.ID), nil, nil)
 	if !strings.Contains(body, "/probe/4/shot") {
 		t.Error("a host with an earlier capture has no preview")
 	}
@@ -181,7 +181,7 @@ func TestReconProbePaging(t *testing.T) {
 	if res.StatusCode != http.StatusAccepted {
 		t.Fatalf("queue = %d: %s", res.StatusCode, body)
 	}
-	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	_, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
 	var claim apiReconClaimJSON
 	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
 		t.Fatalf("claim = %s", body)
@@ -224,7 +224,7 @@ func TestReconProbeSorting(t *testing.T) {
 	if res.StatusCode != http.StatusAccepted {
 		t.Fatalf("queue = %d: %s", res.StatusCode, body)
 	}
-	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	_, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
 	var claim apiReconClaimJSON
 	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
 		t.Fatalf("claim = %s", body)
@@ -323,6 +323,9 @@ func TestReconShotsListAndResultsLinks(t *testing.T) {
 	c := e.client()
 	doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs", apiReconCreateJSON{Program: "fake/acme"})
 	res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("claim=%d: %s", res.StatusCode, body)
+	}
 	var claim apiReconClaimJSON
 	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
 		t.Fatalf("claim = %s", body)
@@ -401,6 +404,9 @@ func TestReconProbeClassAndCaptureFilters(t *testing.T) {
 	e := newTestEnv(t)
 	doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs", apiReconCreateJSON{Program: "fake/acme"})
 	res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("claim=%d: %s", res.StatusCode, body)
+	}
 	var claim apiReconClaimJSON
 	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
 		t.Fatalf("claim = %s", body)
@@ -489,6 +495,9 @@ func TestReconProbeViewAllList(t *testing.T) {
 	e := newTestEnv(t, func(d *Deps) { d.ReconFiles = root })
 	doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs", apiReconCreateJSON{Program: "fake/acme"})
 	res, body := doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("claim=%d: %s", res.StatusCode, body)
+	}
 	var claim apiReconClaimJSON
 	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
 		t.Fatalf("claim = %s", body)

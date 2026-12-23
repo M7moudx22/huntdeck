@@ -1,5 +1,19 @@
 # API and command line
 
+Fork protocol additions: recon claims accept `protocol: 2` and return an
+`attempt` plus a private traffic `policy`. Before each probe chunk, POST up
+to 1000 `candidates` with `worker` and `attempt` to
+`/api/v1/recon/jobs/{id}/filter`. Completions send `attempt`,
+`enumeration_complete`, `probe_complete`, and `capture_status`; partial or
+legacy uploads cannot infer removals. Stale assignments return 409; repeating
+an acknowledged completion for the same assignment is idempotent.
+
+Metadata import supports `?dry_run=1&conflict=merge` (`skip` and `replace`
+also supported). Dry-run transactions roll back; responses include counts
+and skipped-item explanations. Local scope and recon preferences are
+included in portable JSON, never public seeds. Diagnostics includes
+`recon_files_measured_at` and `recon_files_complete` for its cached estimate.
+
 The API page in the sidebar documents every endpoint and can send GETs for
 you; `/api/v1/openapi.json` is the same as an OpenAPI 3.1 description.
 

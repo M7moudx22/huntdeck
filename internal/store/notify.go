@@ -367,6 +367,7 @@ type Delivery struct {
 	FailedAt    *time.Time
 	Attempts    int
 	LastError   string
+	NextAt      *time.Time
 }
 
 // OutboxDefer moves the next attempt of a queued message to at without
@@ -381,7 +382,7 @@ func (s *Store) OutboxDefer(ctx context.Context, id int64, at time.Time) error {
 // RecentDeliveries returns the newest messages across channels.
 func (s *Store) RecentDeliveries(ctx context.Context, limit int) ([]Delivery, error) {
 	rows, err := s.db.R.QueryContext(ctx, `
-		SELECT o.id, c.name, o.kind, json_array_length(o.events), o.created_at, o.sent_at, o.failed_at, o.attempts, o.last_error
+		SELECT o.id, c.name, o.kind, json_array_length(o.events), o.created_at, o.sent_at, o.failed_at, o.attempts, o.last_error, o.next_at
 		FROM notify_outbox o JOIN notify_channels c ON c.id = o.channel_id
 		ORDER BY o.id DESC LIMIT ?`, limit)
 	if err != nil {
@@ -392,11 +393,12 @@ func (s *Store) RecentDeliveries(ctx context.Context, limit int) ([]Delivery, er
 	for rows.Next() {
 		var d Delivery
 		var created string
-		var sent, failed sql.NullString
-		if err := rows.Scan(&d.ID, &d.ChannelName, &d.Kind, &d.Events, &created, &sent, &failed, &d.Attempts, &d.LastError); err != nil {
+		var sent, failed, next sql.NullString
+		if err := rows.Scan(&d.ID, &d.ChannelName, &d.Kind, &d.Events, &created, &sent, &failed, &d.Attempts, &d.LastError, &next); err != nil {
 			return nil, fmt.Errorf("delivery: %w", err)
 		}
 		d.CreatedAt, d.SentAt, d.FailedAt = parseTS(created), parseTSPtr(sent), parseTSPtr(failed)
+		d.NextAt = parseTSPtr(next)
 		out = append(out, d)
 	}
 	return out, rows.Err()

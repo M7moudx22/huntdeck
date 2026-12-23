@@ -67,6 +67,10 @@
       {{range .Groups}}<fieldset class="evg"><legend>{{.Title}}</legend><div class="events-grid">
         {{range .Kinds}}<label class="check"{{with .Hint}} title="{{.}}"{{end}}><input type="checkbox" name="event_{{.Key}}" value="1"{{if $.Data.HasEvent .Key}} checked{{end}}> <span>{{.Label}}{{with .Hint}}<span class="hint muted small">{{.}}</span>{{end}}</span></label>{{end}}
       </div></fieldset>{{end}}
+      <label class="check"><input type="checkbox" name="sensitive_mail" value="1"{{if .Rules.SensitiveMail}} checked{{end}}> Include one-time email codes and action links</label>
+      <p class="muted small">Off by default. Enabling this sends sign-in and verification secrets to this notification provider. Otherwise use the HuntDeck inbox link.</p>
+      <label>Recon hosts shown per program/event <input type="number" name="recon_host_limit" min="0" max="1000" value="{{.Rules.ReconHostLimit}}"></label>
+      <p class="muted small">0 uses the normal cap. Counts retain omitted hosts; related changes are grouped by program and kind. For a daily summary without instant noise, set a digest time and turn off instant delivery. Program tags can select quieter channels.</p>
     </div>
   </section>
 

@@ -6,7 +6,7 @@
   <div class="panel-head"><h2>HuntDeck</h2><span class="aside">version {{.Version}}{{if .Uptime}} · up {{.Uptime}}{{end}}</span></div>
   <div class="panel-body diaggrid">
     <div><span class="muted small">Database</span><b>{{if .DBBytes}}{{filesize .DBBytes}}{{else}}—{{end}}</b><span class="muted small">schema {{.SchemaVersion}}</span></div>
-    <div><span class="muted small">Recon files</span><b>{{if .ReconFilesBytes}}{{filesize .ReconFilesBytes}}{{else}}—{{end}}</b><span class="muted small">screenshots and responses mounted read-only</span></div>
+    <div><span class="muted small">Recon files</span><b>{{if .ReconFilesBytes}}{{filesize .ReconFilesBytes}}{{else}}—{{end}}</b><span class="muted small">{{with .ReconFilesMeasuredAt}}measured {{ago .}}{{else}}measuring in background{{end}}{{if not .ReconFilesComplete}} · partial estimate{{end}}; mounted read-only</span></div>
     <div><span class="muted small">Programs</span><b>{{num .Programs}}</b><span class="muted small">{{num .ProgramsPrivate}} private · {{num .ScopeEntries}} scope entries</span></div>
     <div><span class="muted small">Poll runs</span><b>{{num .Runs}}</b><span class="muted small">{{num .Changes}} changes recorded</span></div>
     <div><span class="muted small">Your reports</span><b>{{num .Reports}}</b></div>

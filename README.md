@@ -1,5 +1,12 @@
 # HuntDeck
 
+> **AI-updates fork:** [M7moudx22/huntdeck](https://github.com/M7moudx22/huntdeck),
+> based on [mdpsec/huntdeck](https://github.com/mdpsec/huntdeck).
+> Its default branch is **`ai-updates`**: a normal clone checks it out.
+> Docker Compose **builds this checkout on every `up`**, not the upstream
+> image. Update with `git pull --ff-only` then `docker compose up -d --build`.
+> See [fork installation and maintenance](docs/fork.md).
+
 **Every bug bounty program you can see, in one place, and what changed.**
 
 HuntDeck is a self-hosted scope tracker for bug bounty hunters. It pulls your
@@ -103,21 +110,19 @@ them.</sub>
 You need Docker with Compose.
 
 ```sh
-git clone https://github.com/mdpsec/huntdeck.git
+git clone https://github.com/M7moudx22/huntdeck.git
 cd huntdeck
 cp .env.example .env    # optional: credentials can go in Settings > Accounts instead
-docker compose pull     # the published image, ghcr.io/mdpsec/huntdeck
-docker compose up -d    # or `docker compose up -d --build` to build it yourself
+docker compose up -d --build  # builds the AI updates from this checkout
 ```
 
-Open <http://127.0.0.1:8080>. The published image is for x86-64 (amd64);
-on an ARM machine (Apple Silicon, Raspberry Pi, ARM servers) use
-`docker compose up -d --build`.
+Open <http://127.0.0.1:8080>. Docker builds for your machine, including ARM.
+No separately published fork image is required.
 
-1. **It starts with data.** On its first start HuntDeck downloads the public
-   starter seed once (about 35 MB): months of history for the public
-   programs, so the hunt board and charts aren't empty while it catches up.
-   `HUNTDECK_SEED_URL=off` in `.env` starts empty instead ([seeds](docs/seeds.md)).
+1. **This fork starts empty.** Its Docker image defaults to
+   `HUNTDECK_SEED_URL=off`: upstream and fork migration histories differ.
+   Your configured platforms populate it through polling. A seed explicitly
+   configured by you must be made by a compatible fork build ([seeds](docs/seeds.md)).
 2. **Add your accounts** in Settings › Accounts (saved encrypted) or in
    `.env`; see [Platforms](#platforms) for what each needs. HuntDeck signs in,
    imports everything within a few minutes and keeps it fresh from then on.
@@ -131,7 +136,7 @@ Tailscale or WireGuard (set `HUNTDECK_PUBLISH` and add the hostname to
 `HUNTDECK_ALLOWED_HOSTS`), preferably over HTTPS; never expose it to the
 internet. See [Security](#security).
 
-Updating: `docker compose pull && docker compose up -d`. The database is
+Updating: `git pull --ff-only` then `docker compose up -d --build`. The database is
 upgraded in place, with a backup taken first.
 
 ## Deploy it with your AI agent
@@ -140,7 +145,7 @@ Using Claude Code, Codex, Cursor or another coding agent with a shell? Paste
 this in and it will set HuntDeck up and check it works:
 
 ````text
-Install HuntDeck (https://github.com/mdpsec/huntdeck), a self-hosted bug bounty
+Install HuntDeck (https://github.com/M7moudx22/huntdeck), a self-hosted bug bounty
 scope tracker, on this machine with Docker Compose, then check it works.
 
 1. Check that `docker` and `docker compose` work. If they don't, stop and tell
@@ -158,11 +163,11 @@ scope tracker, on this machine with Docker Compose, then check it works.
 4. Keep HuntDeck on localhost: leave HUNTDECK_PUBLISH unset, or set it to
    127.0.0.1:<port> if 8080 is taken. Don't publish it on 0.0.0.0 or a public
    interface; it has no login.
-5. Run `docker compose pull`, then `docker compose up -d` (if the pull fails,
-   `docker compose up -d --build`).
+5. Run `docker compose up -d --build`. This fork builds its checked-out
+   `ai-updates` source; don't pull or substitute the upstream image.
 6. Keep retrying `curl -fsS http://127.0.0.1:<port>/healthz` until it
    connects and returns {"status":"ok"} (up to two minutes on the first
-   start: it downloads and loads the starter seed before it listens), then check `curl -s http://127.0.0.1:<port>/api/v1/status`
+   start), then check `curl -s http://127.0.0.1:<port>/api/v1/status`
    lists programs per platform (empty if the starter seed couldn't be
    downloaded and I gave no credentials yet: that's fine). If something fails, read
    `docker compose logs --tail 100 huntdeck` and fix it.
@@ -270,12 +275,14 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 Requires Go (the version in `go.mod`).
 
 ```sh
+make tools  # installs pinned lint/vulnerability tools into ignored bin/tools
 make test   # go test -race -timeout 30m ./...
 make lint   # go vet + golangci-lint
 make vuln   # govulncheck
-make check  # all three: what a change must pass
+make check  # lint, race tests, worker tests, secret scan and govulncheck
 make run    # local server on 127.0.0.1:8080, data in ./data
 make docker # build the image
+make browser-test # optional Chrome regression tests, synthetic data only
 ```
 
 Changes go in as pull requests; [CHANGELOG.md](CHANGELOG.md) lists what each

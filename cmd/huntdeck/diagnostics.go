@@ -66,9 +66,7 @@ func doctorCmd(args []string, stdout, stderr io.Writer) int {
 	for _, src := range app.cfg.Sources.List {
 		sources = append(sources, src.Name)
 	}
-	for _, name := range configuredPlatformNames(app.cfg) {
-		platforms = append(platforms, name)
-	}
+	platforms = append(platforms, configuredPlatformNames(app.cfg)...)
 	dataDirOK := true
 	if f, err := os.CreateTemp(app.cfg.DataDir, ".doctor-*"); err != nil {
 		dataDirOK = false

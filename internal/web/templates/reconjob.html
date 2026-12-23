@@ -13,6 +13,8 @@
     {{with .Job.StartedAt}}<dt>Started</dt><dd title="{{datetime .}}">{{ago .}}</dd>{{end}}
     {{with .Job.FinishedAt}}<dt>Finished</dt><dd title="{{datetime .}}">{{ago .}}</dd>{{end}}
     {{with .Job.Worker}}<dt>Worker</dt><dd class="mono">{{.}}</dd>{{end}}
+    <dt>Assignment</dt><dd>{{.Job.Attempt}}</dd>
+    {{if eq .Job.Status "done"}}<dt>Enumeration coverage</dt><dd>{{if .Job.EnumerationComplete}}complete{{else}}partial or unknown; cannot infer removals{{end}}</dd><dt>Probe coverage</dt><dd>{{if .Job.ProbeComplete}}complete{{else}}partial, skipped or unknown; cannot infer removals{{end}}</dd><dt>Captures</dt><dd>{{.Job.CaptureStatus}}</dd><dt>Upload</dt><dd>acknowledged</dd>{{end}}
     <dt>Targets</dt><dd class="mono">{{if .Job.Targets}}{{join .Job.Targets ", "}}{{else}}<span class="zero">none: no wildcard or root domain in scope</span>{{end}}</dd>
     {{if .Job.Probes}}<dt>Probed directly</dt><dd class="mono">{{join .Job.Probes ", "}}</dd>{{end}}
     {{if .Job.CIDRs}}<dt>IP ranges</dt><dd class="mono">{{join .Job.CIDRs ", "}}</dd>{{end}}

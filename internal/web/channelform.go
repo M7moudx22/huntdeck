@@ -187,7 +187,14 @@ func (s *server) channelFromPath(w http.ResponseWriter, r *http.Request) (*store
 // wrong with them, if anything.
 func (s *server) rulesFrom(form url.Values) (notify.Rules, string) {
 	r := notify.Rules{BountyOnly: isTrue(form.Get("bounty_only")), PrivateOnly: isTrue(form.Get("private_only")),
-		MajorScopeOnly: isTrue(form.Get("major_scope_only"))}
+		MajorScopeOnly: isTrue(form.Get("major_scope_only")), SensitiveMail: isTrue(form.Get("sensitive_mail"))}
+	if raw := form.Get("recon_host_limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > 1000 {
+			return r, "Recon host limit must be between 0 and 1000."
+		}
+		r.ReconHostLimit = n
+	}
 	for _, k := range notify.EventKinds {
 		if isTrue(form.Get("event_" + k.Key)) {
 			r.Events = append(r.Events, k.Key)

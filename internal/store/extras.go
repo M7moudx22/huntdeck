@@ -54,7 +54,7 @@ func (s *Store) SaveSavedView(ctx context.Context, name, page, query string) (in
 		return 0, errors.New("a view needs a name of at most 60 characters")
 	}
 	page = strings.TrimSpace(page)
-	if !strings.HasPrefix(page, "/") || len(page) > 120 || strings.ContainsAny(page, " \t\r\n") {
+	if !strings.HasPrefix(page, "/") || strings.HasPrefix(page, "//") || len(page) > 120 || strings.ContainsAny(page, " \\\t\r\n?#") {
 		return 0, errors.New("a view belongs to a path starting with /")
 	}
 	if len(query) > 4000 || strings.ContainsAny(query, "\r\n") {
@@ -205,6 +205,7 @@ func (s *Store) MailFlags(ctx context.Context, ids []string) (map[string]MailFla
 		args[i] = id
 	}
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	//nolint:gosec // ph contains only generated placeholders; every ID is bound
 	rows, err := s.db.R.QueryContext(ctx, `SELECT mail_id, starred, label, updated_at FROM mail_flags WHERE mail_id IN (`+ph+`)`, args...)
 	if err != nil {
 		return nil, err

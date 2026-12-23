@@ -79,26 +79,31 @@ type apiReconPattern struct {
 
 // apiReconJob is one enumeration: a whole program or one chosen target.
 type apiReconJob struct {
-	ID          int64             `json:"id"`
-	Program     apiProgramRef     `json:"program"`
-	Kind        string            `json:"kind"`                  // program or target
-	Target      string            `json:"target,omitempty"`      // the chosen target for a target job
-	TargetKind  string            `json:"target_kind,omitempty"` // domain, url, root or wildcard
-	Targets     []string          `json:"targets"`               // the domains subfinder enumerates (wildcards and roots)
-	Probes      []string          `json:"probes,omitempty"`      // the hosts and URLs httpx probes as listed
-	CIDRs       []string          `json:"cidrs,omitempty"`       // the IP ranges the worker expands and probes
-	Patterns    []apiReconPattern `json:"patterns,omitempty"`    // URL paths the worker applies to enumerated hosts
-	Status      string            `json:"status"`                // queued, running, paused, done, failed or canceled
-	Results     int               `json:"results"`
-	ProbeCount  int               `json:"probe_count,omitempty"` // httpx output rows, including failed attempts
-	OutputPath  string            `json:"output_path,omitempty"` // where the worker saved its file
-	ProbePath   string            `json:"probe_path,omitempty"`  // where httpx saved the run's HTTP probe
-	ProbeError  string            `json:"probe_error,omitempty"` // why the HTTP probe failed, if it did
-	Error       string            `json:"error,omitempty"`
-	Worker      string            `json:"worker,omitempty"`
-	RequestedAt time.Time         `json:"requested_at"`
-	StartedAt   *time.Time        `json:"started_at,omitempty"`
-	FinishedAt  *time.Time        `json:"finished_at,omitempty"`
+	Attempt             int64             `json:"attempt"`
+	EnumerationComplete bool              `json:"enumeration_complete"`
+	ProbeComplete       bool              `json:"probe_complete"`
+	CaptureStatus       string            `json:"capture_status"`
+	Policy              *apiReconPolicy   `json:"policy,omitempty"`
+	ID                  int64             `json:"id"`
+	Program             apiProgramRef     `json:"program"`
+	Kind                string            `json:"kind"`                  // program or target
+	Target              string            `json:"target,omitempty"`      // the chosen target for a target job
+	TargetKind          string            `json:"target_kind,omitempty"` // domain, url, root or wildcard
+	Targets             []string          `json:"targets"`               // the domains subfinder enumerates (wildcards and roots)
+	Probes              []string          `json:"probes,omitempty"`      // the hosts and URLs httpx probes as listed
+	CIDRs               []string          `json:"cidrs,omitempty"`       // the IP ranges the worker expands and probes
+	Patterns            []apiReconPattern `json:"patterns,omitempty"`    // URL paths the worker applies to enumerated hosts
+	Status              string            `json:"status"`                // queued, running, paused, done, failed or canceled
+	Results             int               `json:"results"`
+	ProbeCount          int               `json:"probe_count,omitempty"` // httpx output rows, including failed attempts
+	OutputPath          string            `json:"output_path,omitempty"` // where the worker saved its file
+	ProbePath           string            `json:"probe_path,omitempty"`  // where httpx saved the run's HTTP probe
+	ProbeError          string            `json:"probe_error,omitempty"` // why the HTTP probe failed, if it did
+	Error               string            `json:"error,omitempty"`
+	Worker              string            `json:"worker,omitempty"`
+	RequestedAt         time.Time         `json:"requested_at"`
+	StartedAt           *time.Time        `json:"started_at,omitempty"`
+	FinishedAt          *time.Time        `json:"finished_at,omitempty"`
 }
 
 // apiReconCreatedJSON is a queue request's answer: how many jobs were

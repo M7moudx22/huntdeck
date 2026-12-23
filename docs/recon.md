@@ -1,5 +1,12 @@
 # Subdomain reconnaissance
 
+This fork uses worker protocol 2. Keep `scripts/recon_safety.py` beside the
+worker. It revalidates scope before probe chunks, does not automatically
+follow redirects, and isolates program headers and rate budgets. Interrupted
+uploads/chunks are recoverable; partial coverage cannot declare hosts gone.
+Programs with recorded restrictions skip headless captures. See
+[fork worker details and storage budgets](fork.md#worker-changes).
+
 HuntDeck can queue reconnaissance runs and show what they found: subdomain
 enumeration for wildcard and root-domain assets, and an HTTP probe of every
 URL, subdomain, domain and IP in scope. The work itself runs on the machine that has [`subfinder`][subfinder] and

@@ -95,6 +95,7 @@ func (d *DB) Migrate(ctx context.Context, migs []Migration, backupDir string, lo
 	if err != nil {
 		return 0, fmt.Errorf("read migration history: %w", err)
 	}
+	seen := 0
 	for rows.Next() {
 		var version int
 		var name string
@@ -105,6 +106,11 @@ func (d *DB) Migrate(ctx context.Context, migs []Migration, backupDir string, lo
 		if version < 1 || version > latest || migs[version-1].Name != name {
 			_ = rows.Close()
 			return 0, fmt.Errorf("database migration history differs at version %04d; use the build that created this database and export your data before switching forks", version)
+		}
+		seen++
+		if version != seen {
+			_ = rows.Close()
+			return 0, errors.New("database migration history has gaps; restore a verified backup")
 		}
 	}
 	if err := rows.Err(); err != nil {

@@ -492,7 +492,7 @@ func (s *server) searchProbeResponses(job *store.ReconJob, probes []store.ReconP
 	if useRegex {
 		re, err := regexp.Compile("(?i)" + q)
 		if err != nil {
-			return nil, false, fmt.Errorf("%w: %v", errBadProbeRegex, err)
+			return nil, false, fmt.Errorf("%w: %w", errBadProbeRegex, err)
 		}
 		match = re.Match
 	} else {

@@ -322,6 +322,15 @@ func (s *server) reportsExportJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := reportExportJSON{ExportedAt: s.Store.Now(), Reports: make([]reportExportRowJSON, 0, len(all))}
+	ids := make([]int64, len(all))
+	for i, r := range all {
+		ids[i] = r.ID
+	}
+	workflows, err := s.Store.ReportWorkflows(ctx, ids)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	for _, rep := range all {
 		row := reportExportRowJSON{Platform: rep.Platform, Key: rep.Key, ProgramName: rep.ProgramName, Title: rep.Title, URL: rep.URL,
 			State: rep.State, Severity: rep.Severity, SubmittedSeverity: rep.SubmittedSeverity, SubmittedAt: rep.SubmittedAt,
@@ -333,20 +342,10 @@ func (s *server) reportsExportJSON(w http.ResponseWriter, r *http.Request) {
 					AwardedAt: p.AwardedAt, PaidAt: p.PaidAt, AmountUSD: p.USD, ByHand: p.ByHand()})
 			}
 		}
-		notes, err := s.Store.MyReportNotes(ctx, rep.ID)
-		if err != nil {
-			s.serverError(w, r, err)
-			return
-		}
-		for _, n := range notes {
+		for _, n := range workflows[rep.ID].Notes {
 			row.Notes = append(row.Notes, reportExportNoteJSON{Body: n.Body, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt})
 		}
-		rems, err := s.Store.MyReportReminders(ctx, rep.ID)
-		if err != nil {
-			s.serverError(w, r, err)
-			return
-		}
-		for _, rm := range rems {
+		for _, rm := range workflows[rep.ID].Reminders {
 			row.Reminders = append(row.Reminders, reportExportReminderJSON{DueAt: rm.DueAt, Note: rm.Note, DoneAt: rm.DoneAt})
 		}
 		out.Reports = append(out.Reports, row)
@@ -368,6 +367,11 @@ func (s *server) reportsImportForm(w http.ResponseWriter, r *http.Request) {
 type reportsImportData struct {
 	Done, Skipped string
 	Error         string
+	Raw           string
+	Preview       []reportRow
+	Issues        []string
+	IsPreview     bool
+	Duplicates    string
 }
 
 func (s *server) reportsImport(w http.ResponseWriter, r *http.Request) {
@@ -384,19 +388,34 @@ func (s *server) reportsImport(w http.ResponseWriter, r *http.Request) {
 			Data: reportsImportData{Error: problem}})
 		return
 	}
-	imported, skipped := 0, 0
-	for _, row := range rows {
+	if len(rows) > 2000 {
+		s.renderError(w, r, http.StatusBadRequest, "Import at most 2000 reports at once.")
+		return
+	}
+	data := reportsImportData{Raw: raw, IsPreview: r.PostForm.Get("preview") == "1", Duplicates: r.PostForm.Get("duplicates")}
+	var inputs []store.ReportInput
+	skipped := 0
+	for i, row := range rows {
 		var f reportForm
 		in, problem := s.readReportForm(row, &f)
 		if problem != "" {
 			skipped++
+			data.Issues = append(data.Issues, "Row "+strconv.Itoa(i+1)+": "+problem)
 			continue
 		}
-		if _, err := s.Store.AddManualReport(r.Context(), in); err != nil {
-			skipped++
-			continue
-		}
-		imported++
+		inputs = append(inputs, in)
+		data.Preview = append(data.Preview, s.reportRow(store.MyReport{Platform: in.Platform, ProgramName: in.ProgramName, Title: in.Title, State: in.State, Severity: in.Severity, SubmittedSeverity: in.SubmittedSeverity, SubmittedAt: in.SubmittedAt, Payments: in.Payments}, s.Store.Now(), 0))
+	}
+	imported, duplicates, err := s.Store.ImportManualReports(r.Context(), inputs, data.IsPreview, data.Duplicates == "append")
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	skipped += duplicates
+	if data.IsPreview {
+		data.Done, data.Skipped = strconv.Itoa(imported), strconv.Itoa(skipped)
+		s.render(w, r, http.StatusOK, "reportimport", pageData{Title: "Report import preview", Nav: "reports", Data: data})
+		return
 	}
 	http.Redirect(w, r, "/reports/import?done="+strconv.Itoa(imported)+"&skipped="+strconv.Itoa(skipped), http.StatusSeeOther)
 }

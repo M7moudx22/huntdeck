@@ -2,9 +2,7 @@ package web
 
 import (
 	"fmt"
-	"io/fs"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -25,12 +23,14 @@ type diagUsage struct {
 
 type diagnosticsData struct {
 	store.Diagnostics
-	Version         string
-	ReconFilesBytes int64
-	Uptime          time.Duration
-	Workers         []store.ReconWorker
-	WorkersOn       bool
-	Usage           []diagUsage
+	Version              string
+	ReconFilesBytes      int64
+	ReconFilesMeasuredAt *time.Time
+	ReconFilesComplete   bool
+	Uptime               time.Duration
+	Workers              []store.ReconWorker
+	WorkersOn            bool
+	Usage                []diagUsage
 }
 
 // diagnosticsStatus builds the snapshot shared by the page and API.
@@ -41,34 +41,6 @@ func (s *server) diagnosticsStatus(r *http.Request) (store.Diagnostics, error) {
 	}
 	d.DBBytes = store.FileSize(s.DBPath)
 	return d, nil
-}
-
-// dirBytes sums file sizes under path, stopping at a generous entry cap
-// so diagnostics can never hang on a huge recon directory. It returns 0
-// when the path isn't mounted or can't be read.
-func dirBytes(path string) int64 {
-	if path == "" {
-		return 0
-	}
-	var total int64
-	entries := 0
-	_ = filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		entries++
-		if entries > 400000 {
-			return fs.SkipAll
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if info, err := d.Info(); err == nil {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
 }
 
 func buildUsage(d store.Diagnostics) []diagUsage {
@@ -104,8 +76,9 @@ func (s *server) diagnostics(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
+	usage := s.reconUsage()
 	data := diagnosticsData{Diagnostics: d, Version: s.Version,
-		ReconFilesBytes: dirBytes(s.ReconFiles), Usage: buildUsage(d)}
+		ReconFilesBytes: usage.Bytes, ReconFilesMeasuredAt: usage.At, ReconFilesComplete: usage.Complete, Usage: buildUsage(d)}
 	if !s.started.IsZero() {
 		data.Uptime = time.Since(s.started).Round(time.Second)
 	}
@@ -154,34 +127,37 @@ func (s *server) metrics(w http.ResponseWriter, r *http.Request) {
 	g("portability_runs", "Stored export/import runs.", int64(d.PortabilityRuns))
 	g("schema_version", "Applied database schema version.", int64(d.SchemaVersion))
 	fmt.Fprintf(&b, "# HELP huntdeck_db_bytes Database file size in bytes.\n# TYPE huntdeck_db_bytes gauge\nhuntdeck_db_bytes %d\n", d.DBBytes)
-	fmt.Fprintf(&b, "# HELP huntdeck_recon_files_bytes Recon output files size in bytes.\n# TYPE huntdeck_recon_files_bytes gauge\nhuntdeck_recon_files_bytes %d\n", dirBytes(s.ReconFiles))
+	usage := s.reconUsage()
+	fmt.Fprintf(&b, "# HELP huntdeck_recon_files_bytes Recon output files size in bytes (cached; may be partial).\n# TYPE huntdeck_recon_files_bytes gauge\nhuntdeck_recon_files_bytes %d\n", usage.Bytes)
 	_, _ = w.Write([]byte(b.String()))
 }
 
 // apiDiagnosticsJSON is a read-only snapshot of stored counts (no secrets
 // or private values).
 type apiDiagnosticsJSON struct {
-	Version         string    `json:"version"`
-	At              time.Time `json:"at"`
-	DBBytes         int64     `json:"db_bytes"`
-	ReconFilesBytes int64     `json:"recon_files_bytes"`
-	SchemaVersion   int       `json:"schema_version"`
-	Programs        int       `json:"programs"`
-	ProgramsPrivate int       `json:"programs_private"`
-	ScopeEntries    int       `json:"scope_entries"`
-	Changes         int       `json:"changes"`
-	Runs            int       `json:"runs"`
-	Reports         int       `json:"reports"`
-	ReconJobs       int       `json:"recon_jobs"`
-	ReconPending    int       `json:"recon_pending"`
-	ReconFindings   int       `json:"recon_findings"`
-	ReconProbes     int       `json:"recon_probes"`
-	OutboxPending   int       `json:"outbox_pending"`
-	OutboxFailed    int       `json:"outbox_failed"`
-	NotifyChannels  int       `json:"notify_channels"`
-	SavedViews      int       `json:"saved_views"`
-	CustomChecks    int       `json:"custom_source_checks"`
-	PortabilityRuns int       `json:"portability_runs"`
+	Version              string     `json:"version"`
+	At                   time.Time  `json:"at"`
+	DBBytes              int64      `json:"db_bytes"`
+	ReconFilesBytes      int64      `json:"recon_files_bytes"`
+	ReconFilesMeasuredAt *time.Time `json:"recon_files_measured_at"`
+	ReconFilesComplete   bool       `json:"recon_files_complete"`
+	SchemaVersion        int        `json:"schema_version"`
+	Programs             int        `json:"programs"`
+	ProgramsPrivate      int        `json:"programs_private"`
+	ScopeEntries         int        `json:"scope_entries"`
+	Changes              int        `json:"changes"`
+	Runs                 int        `json:"runs"`
+	Reports              int        `json:"reports"`
+	ReconJobs            int        `json:"recon_jobs"`
+	ReconPending         int        `json:"recon_pending"`
+	ReconFindings        int        `json:"recon_findings"`
+	ReconProbes          int        `json:"recon_probes"`
+	OutboxPending        int        `json:"outbox_pending"`
+	OutboxFailed         int        `json:"outbox_failed"`
+	NotifyChannels       int        `json:"notify_channels"`
+	SavedViews           int        `json:"saved_views"`
+	CustomChecks         int        `json:"custom_source_checks"`
+	PortabilityRuns      int        `json:"portability_runs"`
 }
 
 func (s *server) apiDiagnostics(w http.ResponseWriter, r *http.Request) {
@@ -190,7 +166,8 @@ func (s *server) apiDiagnostics(w http.ResponseWriter, r *http.Request) {
 		s.apiServerError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, apiDiagnosticsJSON{Version: s.Version, At: d.At, DBBytes: d.DBBytes, ReconFilesBytes: dirBytes(s.ReconFiles), SchemaVersion: d.SchemaVersion,
+	usage := s.reconUsage()
+	writeJSON(w, http.StatusOK, apiDiagnosticsJSON{Version: s.Version, At: d.At, DBBytes: d.DBBytes, ReconFilesBytes: usage.Bytes, ReconFilesMeasuredAt: usage.At, ReconFilesComplete: usage.Complete, SchemaVersion: d.SchemaVersion,
 		Programs: d.Programs, ProgramsPrivate: d.ProgramsPrivate, ScopeEntries: d.ScopeEntries, Changes: d.Changes, Runs: d.Runs,
 		Reports: d.Reports, ReconJobs: d.ReconJobs, ReconPending: d.ReconPending, ReconFindings: d.ReconFindings, ReconProbes: d.ReconProbes,
 		OutboxPending: d.OutboxPending, OutboxFailed: d.OutboxFailed, NotifyChannels: d.NotifyChannels, SavedViews: d.SavedViews,

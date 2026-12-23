@@ -1,10 +1,14 @@
 VERSION ?= dev
 LDFLAGS := -s -w -X github.com/mdpsec/huntdeck/internal/version.Version=$(VERSION)
-GOLANGCI_LINT ?= golangci-lint
+TOOLBIN := $(CURDIR)/bin/tools
+GOLANGCI_LINT_VERSION := v2.16.0
+GOVULNCHECK_VERSION := v1.11.0
+GOLANGCI_LINT ?= $(TOOLBIN)/golangci-lint
+GOVULNCHECK ?= $(TOOLBIN)/govulncheck
 # e.g. DOCKER_BUILD_FLAGS=--network=host on hosts without a docker0 bridge
 DOCKER_BUILD_FLAGS ?=
 
-.PHONY: build test lint vuln check docker release-image run fmt tidy clean
+.PHONY: build test lint vuln check tools worker-test browser-test secrets docker release-image run fmt tidy clean
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/huntdeck ./cmd/huntdeck
@@ -17,10 +21,24 @@ lint:
 	$(GOLANGCI_LINT) run
 
 vuln:
-	govulncheck ./...
+	$(GOVULNCHECK) ./...
 
-# Every check a change must pass, run locally (there's no hosted CI).
-check: lint test vuln
+# Pinned tools are local to the checkout, never installed system-wide.
+tools:
+	GOBIN=$(TOOLBIN) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	GOBIN=$(TOOLBIN) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+
+worker-test:
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'
+
+browser-test:
+	HUNTDECK_BROWSER_TESTS=1 go test -race -timeout 5m ./internal/web -run '^TestBrowserWorkflowRegression$$' -count=1
+
+secrets:
+	python3 scripts/check-secrets.py
+
+# Every check a change must pass, locally and in the fork's CI.
+check: lint test worker-test secrets vuln
 
 docker:
 	docker build $(DOCKER_BUILD_FLAGS) --build-arg VERSION=$(VERSION) -t huntdeck:dev .
@@ -34,7 +52,7 @@ docker:
 #   docker run --privileged --rm tonistiigi/binfmt --install arm64
 # e.g. BUILDER_FLAGS="--driver-opt network=host" on hosts without a docker0 bridge
 BUILDER_FLAGS ?=
-IMAGE ?= ghcr.io/mdpsec/huntdeck
+IMAGE ?= ghcr.io/m7moudx22/huntdeck
 PLATFORMS ?= linux/amd64
 release-image:
 	@case "$(VERSION)" in v[0-9]*) ;; *) echo "VERSION=vX.Y.Z, the tag being released" >&2; exit 1;; esac

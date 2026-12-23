@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	neturl "net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,7 @@ type ReconNotifyChange struct {
 // and findings, records recon_changes and updates the host states. Only a
 // whole-program run marks what it didn't see as gone; a single-target run
 // may add and update, never remove.
-func (t *Tx) RecordReconDiffTx(ctx context.Context, jobID, programID int64, kind string, results []string, probes []ReconProbe) error {
+func (t *Tx) RecordReconDiffTx(ctx context.Context, jobID, programID int64, kind string, results []string, probes []ReconProbe, completion ReconCompletion) error {
 	// Findings (subdomains), by the run's lines.
 	seen := make(map[string]bool, len(results))
 	for _, sub := range results {
@@ -96,7 +97,7 @@ func (t *Tx) RecordReconDiffTx(ctx context.Context, jobID, programID int64, kind
 			}
 		}
 	}
-	if kind == ReconProgramJob {
+	if kind == ReconProgramJob && completion.EnumerationComplete {
 		for sub, gone := range existing {
 			if gone == nil && !seen[sub] {
 				if _, err := t.tx.ExecContext(ctx, `UPDATE recon_findings SET gone_at = ? WHERE program_id = ? AND subdomain = ? AND gone_at IS NULL`,
@@ -117,7 +118,11 @@ func (t *Tx) RecordReconDiffTx(ctx context.Context, jobID, programID int64, kind
 	}
 	hosts := map[string]*hostState{}
 	var order []string
-	add := func(h string, dst *string, v string) {
+	// Sort endpoints so httpx's parallel output order cannot change which
+	// endpoint supplies a host's representative fields.
+	probes = slices.Clone(probes)
+	slices.SortStableFunc(probes, func(a, b ReconProbe) int { return strings.Compare(a.URL, b.URL) })
+	add := func(dst *string, v string) {
 		if *dst == "" && v != "" {
 			*dst = strings.TrimSpace(v)
 		}
@@ -133,14 +138,14 @@ func (t *Tx) RecordReconDiffTx(ctx context.Context, jobID, programID int64, kind
 			hosts[h] = hs
 			order = append(order, h)
 		}
-		add(h, &hs.url, p.URL)
-		add(h, &hs.status, p.Status)
-		add(h, &hs.title, p.Title)
-		add(h, &hs.tech, p.Tech)
-		add(h, &hs.ip, p.IP)
-		add(h, &hs.server, p.Server)
-		add(h, &hs.cname, p.CNAME)
-		add(h, &hs.location, p.Location)
+		add(&hs.url, p.URL)
+		add(&hs.status, p.Status)
+		add(&hs.title, p.Title)
+		add(&hs.tech, reconSet(p.Tech))
+		add(&hs.ip, reconSet(p.IP))
+		add(&hs.server, p.Server)
+		add(&hs.cname, reconSet(p.CNAME))
+		add(&hs.location, p.Location)
 	}
 	type oldState struct {
 		url, status, title, tech, ip, server, cname, location string
@@ -212,7 +217,7 @@ func (t *Tx) RecordReconDiffTx(ctx context.Context, jobID, programID int64, kind
 			return fmt.Errorf("save recon host state %s: %w", h, err)
 		}
 	}
-	if kind == ReconProgramJob {
+	if kind == ReconProgramJob && completion.EnumerationComplete && completion.ProbeComplete {
 		for h, o := range old {
 			if o.gone == nil && hosts[h] == nil {
 				if _, err := t.tx.ExecContext(ctx, `UPDATE recon_host_states SET gone_at = ? WHERE program_id = ? AND host = ? AND gone_at IS NULL`,
@@ -254,8 +259,20 @@ func probeURLHost(raw string) string {
 	return strings.ToLower(u.Hostname())
 }
 
+func reconSet(raw string) string {
+	items := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '\n' })
+	for i := range items {
+		items[i] = strings.TrimSpace(items[i])
+	}
+	items = slices.DeleteFunc(items, func(v string) bool { return v == "" })
+	slices.Sort(items)
+	return strings.Join(slices.Compact(items), ",")
+}
+
 // ReconChanges returns a page of recorded reconnaissance changes, newest
 // first, and the total matching.
+//
+//nolint:gosec // static filter fragments; all user search values are bound
 func (s *Store) ReconChanges(ctx context.Context, f ReconChangeFilter) ([]ReconChangeRow, int, error) {
 	where, args := ` WHERE p.removed_at IS NULL`, []any{}
 	if f.ProgramID != 0 {
@@ -412,6 +429,8 @@ type ReconHostState struct {
 }
 
 // ReconHostStates returns a page of a program's host states.
+//
+//nolint:gosec // static filter fragments; program IDs and limits are bound
 func (s *Store) ReconHostStates(ctx context.Context, programID int64, includeGone bool, limit, offset int) ([]ReconHostState, int, error) {
 	where, args := ` WHERE program_id = ?`, []any{programID}
 	if !includeGone {
@@ -691,14 +710,7 @@ func (s *Store) DueReconSchedules(ctx context.Context, now time.Time) ([]int64, 
 		return nil, err
 	}
 	// Never-queued schedules come first; otherwise earliest due.
-	for i := range out {
-		for j := i + 1; j < len(out); j++ {
-			a, b := out[i], out[j]
-			if b.last.Before(a.last) {
-				out[i], out[j] = b, a
-			}
-		}
-	}
+	slices.SortStableFunc(out, func(a, b due) int { return a.last.Compare(b.last) })
 	ids := make([]int64, len(out))
 	for i, d := range out {
 		ids[i] = d.id

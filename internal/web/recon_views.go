@@ -72,7 +72,7 @@ func reconChangeDates(f *store.ReconChangeFilter, from, to string, zone *time.Lo
 		if v.value != "" {
 			t, err := time.ParseInLocation(time.DateOnly, v.value, zone)
 			if err != nil {
-				return errors.New("Dates must use YYYY-MM-DD.")
+				return errors.New("dates must use YYYY-MM-DD")
 			}
 			*v.dst = t
 		}
@@ -80,7 +80,7 @@ func reconChangeDates(f *store.ReconChangeFilter, from, to string, zone *time.Lo
 	if !f.Before.IsZero() {
 		f.Before = f.Before.AddDate(0, 0, 1)
 		if !f.Since.IsZero() && !f.Since.Before(f.Before) {
-			return errors.New("The start date must not be after the end date.")
+			return errors.New("the start date must not be after the end date")
 		}
 	}
 	return nil

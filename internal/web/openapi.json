@@ -3934,7 +3934,7 @@
         ],
         "operationId": "claimReconJob",
         "summary": "Claim a recon job",
-        "description": "A worker takes the oldest queued job and marks it running; job is null when the queue is empty. A whole-program job's targets, probes, ranges and URL patterns are planned again from the program's current scope, so the claimed job reflects changes made while it was queued. A job left running for over two hours goes back in the queue first, so a worker that died doesn't block it.",
+        "description": "A protocol 2 worker takes the oldest queued job; job is null when no runnable job remains. Current scope is revalidated, revoked/closed/no-automation jobs are canceled, and legacy workers are refused for programs with exclusions or traffic restrictions. The returned attempt identifies this assignment and must accompany filter, completion and failure requests. Whole-program plans refresh from current scope; selected-target plans only intersect it. A job abandoned for over two hours is requeued.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3943,7 +3943,7 @@
                 "type": "object"
               },
               "example": {
-                "worker": "wsl"
+                "worker": "wsl", "protocol": 2
               }
             }
           }
@@ -4047,6 +4047,23 @@
         }
       }
     },
+    "/api/v1/recon/jobs/{id}/filter": {
+      "post": {
+        "tags": ["Recon"],
+        "operationId": "filterReconCandidates",
+        "summary": "Revalidate probe candidates",
+        "description": "Protocol 2 workers revalidate up to 1000 hosts or URLs immediately before each probe chunk. Current program scope and every explicit exclusion apply; no-automation and closed programs allow nothing. The assigned worker and claim attempt must match. The response includes current traffic restrictions; required headers must never enter terminal logs. Redirects need a fresh scope check, not automatic following.",
+        "parameters": [{"name":"id","in":"path","required":true,"description":"The claimed job.","schema":{"type":"integer"}}],
+        "requestBody": {"required":true,"content":{"application/json":{"example":{"worker":"wsl","attempt":1,"candidates":["https://api.example.com/"]}}}},
+        "responses": {
+          "200":{"description":"Allowed candidates and current traffic policy.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ReconFilter"}}}},
+          "400":{"description":"Invalid request.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},
+          "403":{"description":"Read-only copy.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},
+          "404":{"description":"No such job.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},
+          "409":{"description":"Stale assignment.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}
+        }
+      }
+    },
     "/api/v1/recon/jobs/{id}/complete": {
       "post": {
         "tags": [
@@ -4076,6 +4093,10 @@
               },
               "example": {
                 "worker": "wsl",
+                "attempt": 1,
+                "enumeration_complete": true,
+                "probe_complete": true,
+                "capture_status": "complete",
                 "output_path": "/home/you/huntdeck-subdomains/hackerone/acme/12_program_subs.txt",
                 "probe_path": "/home/you/huntdeck-subdomains/hackerone/acme/12_program_subs_httpx.txt",
                 "probe_results": [

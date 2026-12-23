@@ -70,7 +70,7 @@
   <div class="panel-head"><h2>Recent messages</h2></div>
   <div class="table-wrap">
   <table>
-    <thead><tr><th>Queued</th><th>Channel</th><th>Kind</th><th class="num">Events</th><th>Status</th></tr></thead>
+    <thead><tr><th>Queued</th><th>Channel</th><th>Kind</th><th class="num">Events</th><th class="num">Attempts</th><th>Next attempt</th><th>Status</th></tr></thead>
     <tbody>
     {{range .Deliveries}}
       <tr>
@@ -78,6 +78,8 @@
         <td>{{.ChannelName}}</td>
         <td>{{.Kind}}</td>
         <td class="num">{{.Events}}</td>
+        <td class="num">{{.Attempts}}</td>
+        <td class="nowrap">{{if and (not .SentAt) (not .FailedAt)}}{{with .NextAt}}<span title="{{datetime .}}">{{until .}}</span>{{else}}due{{end}}{{else}}—{{end}}</td>
         <td>{{if .SentAt}}<span class="chip ok">sent</span>{{else if .FailedAt}}<span class="chip unmet" title="{{.LastError}}">gave up</span> <span class="muted small">{{.LastError}}</span>{{else}}<span class="chip">waiting</span>{{with .LastError}} <span class="muted small">{{.}}</span>{{end}}{{end}}</td>
       </tr>
     {{end}}

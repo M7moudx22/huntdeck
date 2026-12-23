@@ -1,7 +1,11 @@
 {{define "content"}}{{with .Data}}
 <h1 class="m-heading">Export and import</h1>
-<p class="muted">Export the metadata that's yours: saved views, program tags, report notes, tags, follow-up dates, effort estimates and reminders, mail stars/labels/addresses and notification presets. No credentials, sessions, webhook URLs, platform data or report contents are included.</p>
+<p class="muted">Export your metadata: saved views, tags, local custom scope, recon schedules and retention, report workflow, mail flags/addresses and notification presets. No account credentials, sessions, webhook destinations, platform scope or report write-ups are included. Treat this export as confidential: it contains your notes and local targets. This is not a full backup.</p>
 {{if .Error}}<p class="flash err" role="alert">{{.Error}}</p>{{end}}
+{{with .Preview}}<section class="panel"><div class="panel-head"><h2>Preview — nothing saved</h2></div><div class="panel-body">
+<p>{{.Views}} views · {{.Tags}} tagged programs · {{.Reports}} report workflows · {{.Notes}} notes · {{.Reminders}} reminders · {{.ManualScope}} local assets · {{.ReconSettings}} recon settings · {{.Skipped}} skipped.</p>
+{{if .Details}}<ul>{{range .Details}}<li>{{.}}</li>{{end}}</ul>{{end}}<p class="muted small">Review the JSON and conflict policy below, then import. The transaction is revalidated when you confirm.</p>
+</div></section>{{end}}
 <div class="stack">
 <section class="panel">
   <div class="panel-head"><h2>Export</h2><span class="aside">a JSON file you can import into another HuntDeck</span></div>
@@ -13,7 +17,10 @@
   <div class="panel-head"><h2>Import</h2><span class="aside">adds what's new and keeps what's already here</span></div>
   <form method="post" action="/settings/portability/import" enctype="multipart/form-data" class="panel-body">
     <label><span>JSON file</span><input type="file" name="file" accept="application/json,.json"></label>
-    <label><span>or paste JSON</span><textarea name="data" rows="10" spellcheck="false" placeholder="{&quot;format&quot;:&quot;huntdeck-portable&quot;,&quot;version&quot;:1, …}"></textarea></label>
+    <label><span>or paste JSON</span><textarea name="data" rows="10" spellcheck="false" placeholder="{&quot;format&quot;:&quot;huntdeck-portable&quot;,&quot;version&quot;:1, …}">{{.Raw}}</textarea></label>
+    <label>Existing data <select name="conflict"><option value="merge"{{if eq .Conflict "merge"}} selected{{end}}>Merge; preserve existing values</option><option value="skip"{{if eq .Conflict "skip"}} selected{{end}}>Skip conflicting objects</option><option value="replace"{{if eq .Conflict "replace"}} selected{{end}}>Replace supplied scalar fields and tag lists</option></select></label>
+    <p class="muted small">Imports are atomic. Notes and reminders are deduplicated, never deleted. Missing programs/reports are skipped explicitly; imports do not create independent programs.</p>
+    <button type="submit" class="button secondary small" name="preview" value="1">Preview import</button>
     <button type="submit" class="button small">Import</button>
   </form>
 </section>

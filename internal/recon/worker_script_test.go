@@ -77,7 +77,7 @@ import importlib.util, json, os, pathlib, sys, tempfile
 spec = importlib.util.spec_from_file_location("worker", os.environ["WORKER_SCRIPT"])
 w = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(w)
-assert w.VERSION == "16", w.VERSION
+assert w.VERSION == "17", w.VERSION
 args = w.verbose_cli_args(["-silent", "-all", "-v", "-nc", "-no-color", "-t", "50"])
 assert args == ["-all", "-t", "50", "-v", "-nc"], args
 assert "-probe" in w.HTTPX_ARGS, w.HTTPX_ARGS
@@ -239,6 +239,7 @@ with tempfile.TemporaryDirectory() as td:
             (cwd / "output" / "response" / host).mkdir(parents=True, exist_ok=True)
             (cwd / "output" / "response" / host / "resp.txt").write_text("HTTP/1.1 200 OK\n")
     program = root / "program"
+    w.OUT_DIR = root
     program.mkdir()
     subs = program / "run_subs.txt"
     subs.write_text("host.example\n")

@@ -53,6 +53,7 @@ COPY --from=build --chown=65532:65532 --chmod=700 /out/data /data
 # read-only); its profile is kept in /data.
 ENV HUNTDECK_DATA_DIR=/data \
     HUNTDECK_LISTEN=0.0.0.0:8080 \
+    HUNTDECK_SEED_URL=off \
     HOME=/tmp
 USER 65532:65532
 VOLUME /data

@@ -1,5 +1,14 @@
 # Notifications
 
+Mail codes and action links are **off by default** in this fork. Opt in on
+each channel only if you trust that provider with sign-in secrets. The check
+also covers previously queued messages. New-mail discovery traverses pages
+to a persisted timestamp checkpoint; incomplete traversal cannot advance it.
+Recent messages now show delivery attempt counts and retry timing. Recon
+events are grouped by program/kind; a per-channel host-detail limit bounds
+message size without losing the total count. Digest-only timing provides
+daily summaries (this is not a per-program message-per-hour quota).
+
 Saved presets can also be applied to an existing channel from the Presets
 list: choose a channel with the same kind and webhook provider and press
 **Apply to channel**. Confirming replaces only rules and instant/digest timing;

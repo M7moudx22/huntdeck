@@ -29,7 +29,9 @@ short:
    and fill in only those variables ([docs/configuration.md](docs/configuration.md)).
    The user can also skip this and enter credentials later in Settings ›
    Accounts (saved encrypted).
-3. `docker compose pull && docker compose up -d` (or `up -d --build`).
+3. `docker compose up -d --build`. This fork's default branch is `ai-updates`;
+   Compose always builds this checkout, never the upstream image. Its image
+   starts with seed downloads off because upstream migration history differs.
 4. `curl -fsS http://127.0.0.1:8080/healthz` → `{"status":"ok"}`, then
    `curl -s http://127.0.0.1:8080/api/v1/status` for programs per platform.
 5. Settings › Polling (`/settings`) shows whether each credential was
@@ -63,7 +65,8 @@ docker compose exec huntdeck /huntdeck export wildcards
 docker compose exec huntdeck /huntdeck doctor          # version, storage, counts, platforms, workers
 docker compose exec huntdeck /huntdeck sources test    # validate custom source documents
 docker compose exec huntdeck /huntdeck --help    # every command
-docker compose pull && docker compose up -d      # update (the database upgrades itself, after a backup)
+git pull --ff-only                              # get the fork's latest source
+docker compose up -d --build                    # rebuild (database upgrades after a backup)
 ```
 
 The API is documented in the app (`/api`) and at `/api/v1/openapi.json`;
@@ -91,7 +94,7 @@ once no poll is running.
 
 | Symptom | Cause and fix |
 |---|---|
-| `docker compose pull` is denied, or says there's no matching manifest for `linux/arm64` | Build it instead: `docker compose up -d --build` (the published image is amd64 only) |
+| Compose tries to pull an upstream image | Use this fork's compose file and `docker compose up -d --build`; it builds the current checkout on amd64 and ARM |
 | The build can't reach the network (`docker0 ... does not exist`) | Hosts without the default bridge: build with host networking, e.g. a `docker-compose.override.yml` with `build: {context: ., network: host}` under `huntdeck` |
 | `421` and a page about `HUNTDECK_ALLOWED_HOSTS` | Opened by a hostname HuntDeck doesn't know: add it to `HUNTDECK_ALLOWED_HOSTS` in `.env`, then `docker compose up -d` |
 | "starter seed not downloaded; starting empty" | No internet to GitHub, or the download failed. Harmless: it fills up from its own polls. `HUNTDECK_SEED_URL=off` silences it |
@@ -147,7 +150,10 @@ make build        # bin/huntdeck
 make test         # go test -race -timeout 30m ./...
 make lint         # go vet + golangci-lint
 make vuln         # govulncheck
-make check        # all three: every change must pass it
+make check        # lint, race tests, worker tests, secret scan and vuln checks
+make tools        # pinned tools under ignored bin/tools, no system install
+make worker-test  # independent Python worker safety/recovery tests
+make browser-test # opt-in Chrome UI regression tests with synthetic data
 make docker       # build the image
 make run          # local server on 127.0.0.1:8080, data in ./data
 ```
@@ -196,6 +202,16 @@ to the container. If you couldn't run something, say so.
 - Recon's domain-list form creates a private independent program and ordinary
   whole-program job, preserving the worker's capture and response pipeline.
   Its directory name is a validated unused handle, never a filesystem path.
+- Recon worker protocol 2 revalidates candidates before probing, enforces
+  explicit URL schemes/ports and exclusions, and passes a claim attempt on
+  completion/failure. Partial coverage cannot declare hosts gone. Keep
+  `scripts/recon_safety.py` alongside the worker; pending uploads and chunk
+  checkpoints are private. Never log program-required headers.
+- Portable metadata imports are atomic, with rollback-only previews and
+  explicit merge/skip/replace policies. Local scope, schedules and retention
+  are confidential user metadata and must stay out of public seeds.
+- Notification codes and action links require per-channel explicit consent;
+  pagination checkpoints advance only after complete bounded traversal.
 - Mail label/star search traverses HuntMail pages with a deadline and cursor
   loop detection. Never report partial traversal results as a complete inbox.
 

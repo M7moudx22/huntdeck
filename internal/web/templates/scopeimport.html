@@ -1,0 +1,8 @@
+{{define "content"}}{{with .Data}}
+<section class="panel"><div class="panel-head"><h2>Custom scope preview</h2><span class="aside">{{.Program.Name}} · {{len .Rows}} assets · {{.Side}} of scope</span></div>
+<p class="panel-body muted">Nothing saved yet. Duplicate lines were removed. Local additions never grant authorization or override explicit exclusions for recon. Review your platform's scope and rules first.</p>
+<div class="table-wrap"><table class="fixed cards"><thead><tr><th>Asset</th><th>Type</th><th>Conflict</th></tr></thead><tbody>
+{{range .Rows}}<tr><td class="mono">{{.Identifier}}</td><td>{{.Type}}</td><td>{{if .Conflict}}<span class="chip">Explicit exclusion: recon will reject it</span>{{else}}—{{end}}</td></tr>{{end}}
+</tbody></table></div>
+<form method="post" action="/programs/{{.Program.Platform}}/{{.Program.Handle}}/scope/import" class="panel-body"><input type="hidden" name="side" value="{{.Side}}"><textarea name="identifiers" hidden>{{.Raw}}</textarea><button class="button" name="apply" value="1">Add these local assets</button> <a class="link" href="/programs/{{.Program.Platform}}/{{.Program.Handle}}?tab=scope">Cancel</a></form>
+</section>{{end}}{{end}}

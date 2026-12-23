@@ -29,6 +29,9 @@ type Rules struct {
 	// MajorScopeOnly keeps only wildcards and new root domains in "scope
 	// added" events.
 	MajorScopeOnly bool `json:"major_scope_only,omitempty"`
+	// SensitiveMail is explicit consent to send codes and action URLs off-box.
+	SensitiveMail  bool `json:"sensitive_mail,omitempty"`
+	ReconHostLimit int  `json:"recon_host_limit,omitempty"` // per-program recon event, 0: normal cap
 }
 
 // DefaultRules are a new channel's rules.
@@ -62,6 +65,7 @@ func (r Rules) Has(kind string) bool {
 
 // Match returns e as this channel should get it, or false to skip it.
 func (r Rules) Match(e Event) (Event, bool) {
+	e = r.SafeEvent(e)
 	if !r.Has(e.Kind) {
 		return e, false
 	}
@@ -96,6 +100,22 @@ func (r Rules) Match(e Event) (Event, bool) {
 	return e, true
 }
 
+// SafeEvent also applies at delivery, including messages queued by older builds.
+func (r Rules) SafeEvent(e Event) Event {
+	if e.Mail != nil && !r.SensitiveMail {
+		m := *e.Mail
+		m.Code, m.ActionURL = "", ""
+		e.Mail = &m
+	}
+	if r.ReconHostLimit > 0 && (e.Kind == EventReconNew || e.Kind == EventReconChanged || e.Kind == EventReconGone) && len(e.Assets) > r.ReconHostLimit {
+		if e.AssetsTotal < len(e.Assets) {
+			e.AssetsTotal = len(e.Assets)
+		}
+		e.Assets = e.Assets[:r.ReconHostLimit]
+	}
+	return e
+}
+
 // Config is a channel's address and secrets (stored as JSON).
 type Config struct {
 	URL      string `json:"url,omitempty"`      // Discord webhook, webhook URL or ntfy address
@@ -107,6 +127,8 @@ type Config struct {
 }
 
 // ParseConfig reads a stored config.
+//
+//nolint:gosec // returns stored private configuration to delivery code, never a public JSON response
 func ParseConfig(s string) Config {
 	var c Config
 	_ = json.Unmarshal([]byte(s), &c)

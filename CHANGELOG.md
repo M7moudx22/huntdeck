@@ -7,6 +7,25 @@ version.
 
 ## Unreleased
 
+- **Fork installs run fork source.** `ai-updates` is the default clone branch;
+  Compose always builds the checkout. The fork image defaults seed downloads
+  off rather than attempting an incompatible upstream seed. Pinned local
+  tooling, offline secret checks, Python/browser regression tests and fork CI.
+- **Recon correctness and safety.** Explicit enumeration/probe completeness,
+  assignment attempts and idempotent uploads prevent false removals and stale
+  completions. Protocol 2 refreshes scope before probes, enforces exclusions,
+  URL schemes/ports and traffic rules, redacts required headers, isolates
+  programs, retains pending uploads and checkpoints chunks. Captures skip
+  programs whose recorded restrictions cannot be enforced by a browser.
+  Schedules queue atomically; host representative/set ordering is deterministic.
+- **Local workflow improvements.** Custom-scope edit/remove/undo and bulk
+  previews; recon pre-run previews; atomic portable/report imports with dry
+  runs and conflict choices; local scope and recon preferences in metadata
+  exports; batched report workflow export queries. Mail notifications paginate
+  with durable checkpoints and require consent to forward codes/action links.
+  Search cancels stale requests and enforces one result budget. Diagnostics
+  measures storage asynchronously and exposes age/completeness.
+
 - **Direct domain scans.** Recon's **Scan domains** accepts one or several
   domains and an unused directory name, creates a private local program,
   and queues subdomain enumeration plus HTTP probing. Results, screenshots

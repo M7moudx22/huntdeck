@@ -313,8 +313,8 @@ func (s *server) reconJob(w http.ResponseWriter, r *http.Request) {
 	}
 	respErr, truncated := "", false
 	if rq != "" {
-		switch {
-		case s.ReconFiles == "":
+		switch s.ReconFiles {
+		case "":
 			respErr = "Stored responses aren't available here: mount the worker's output directory (HUNTDECK_RECON_FILES) to search them."
 			probes = nil
 		default:
@@ -1093,7 +1093,7 @@ func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target
 		if err != nil {
 			return created, active, invalid, err
 		}
-		if p.RemovedAt != nil || p.State != "open" {
+		if !reconAutomationAllowed(p) {
 			invalid++
 			continue
 		}
@@ -1129,6 +1129,10 @@ func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target
 			if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: p.ID, Kind: store.ReconTargetJob,
 				Target: jobTarget, TargetKind: targetKind, Targets: plan.Domains, Probes: plan.Probes,
 				CIDRs: plan.CIDRs, Patterns: plan.Patterns}); err != nil {
+				if errors.Is(err, store.ErrReconAlreadyActive) {
+					active++
+					continue
+				}
 				return created, active, invalid, err
 			}
 			created++
@@ -1149,6 +1153,10 @@ func (s *server) queueRecon(ctx context.Context, keys []store.ProgramKey, target
 		}
 		if _, err := s.Store.CreateReconJob(ctx, store.ReconJob{ProgramID: p.ID, Kind: store.ReconProgramJob,
 			Targets: plan.Domains, Probes: plan.Probes, CIDRs: plan.CIDRs, Patterns: plan.Patterns}); err != nil {
+			if errors.Is(err, store.ErrReconAlreadyActive) {
+				active++
+				continue
+			}
 			return created, active, invalid, err
 		}
 		created++
@@ -1226,8 +1234,8 @@ func planRecon(targets []scope.Target, allowed map[string]bool) reconPlan {
 	var wildcards, rest []scope.Target
 	var extra []string
 	for _, t := range targets {
-		switch {
-		case t.Kind == scope.KindWildcard:
+		switch t.Kind {
+		case scope.KindWildcard:
 			wildcards = append(wildcards, t)
 		default:
 			if t.Kind == scope.KindURL {
@@ -1273,14 +1281,6 @@ func programReconPlan(p *store.ProgramDetail) reconPlan {
 	}
 	return planRecon(targets, nil)
 }
-
-// programReconDomains are the domains to enumerate for a program's whole
-// in-scope scope.
-func programReconDomains(p *store.ProgramDetail) []string { return programReconPlan(p).Domains }
-
-// programReconProbes are the hosts and URLs httpx probes for a program's
-// whole scope.
-func programReconProbes(p *store.ProgramDetail) []string { return programReconPlan(p).Probes }
 
 // programReconAllowed is every host a program's in-scope assets name: a
 // chosen target has to be one of them, so out-of-scope hosts can't be

@@ -7,4 +7,12 @@ data
 *.db-wal
 *.db-shm
 .env
+.env.*
+**/__pycache__
+**/*.pyc
+sessions
+backups
+*.tgz
+*.sqlite*
+secret.key
 coverage.out

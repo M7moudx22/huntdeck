@@ -35,6 +35,9 @@ const (
 // state: it finished, failed, was canceled or is paused where running is required.
 var ErrReconNotRunning = errors.New("recon job isn't running")
 
+// ErrReconAlreadyActive prevents competing queue/schedule requests duplicating work.
+var ErrReconAlreadyActive = errors.New("recon job is already active")
+
 // ErrReconNotPaused means a job wasn't paused when resuming it.
 var ErrReconNotPaused = errors.New("recon job isn't paused")
 
@@ -44,27 +47,31 @@ const reconStaleAfter = 2 * time.Hour
 
 // ReconJob is one enumeration and the program it belongs to.
 type ReconJob struct {
-	ID          int64
-	ProgramID   int64
-	Program     ProgramRef
-	Kind        string               // ReconProgramJob or ReconTargetJob
-	Target      string               // the target for a target job, normalised
-	TargetKind  string               // domain, url, root or wildcard, as chosen
-	Targets     []string             // the domains handed to subfinder (wildcards and roots)
-	Probes      []string             // the hosts and URLs handed to httpx directly
-	CIDRs       []string             // the IP ranges the worker expands and probes
-	Patterns    []recon.ProbePattern // URL paths the worker applies to enumerated hosts
-	Status      string
-	ResultCount int
-	OutputPath  string
-	ProbePath   string // where httpx saved the run's HTTP probe, if it ran
-	ProbeError  string // why the probe failed, if it did
-	ProbeCount  int    // how many httpx output lines the probe returned
-	Error       string
-	Worker      string
-	RequestedAt time.Time
-	StartedAt   *time.Time
-	FinishedAt  *time.Time
+	ID                  int64
+	ProgramID           int64
+	Program             ProgramRef
+	Kind                string               // ReconProgramJob or ReconTargetJob
+	Target              string               // the target for a target job, normalised
+	TargetKind          string               // domain, url, root or wildcard, as chosen
+	Targets             []string             // the domains handed to subfinder (wildcards and roots)
+	Probes              []string             // the hosts and URLs handed to httpx directly
+	CIDRs               []string             // the IP ranges the worker expands and probes
+	Patterns            []recon.ProbePattern // URL paths the worker applies to enumerated hosts
+	Status              string
+	ResultCount         int
+	OutputPath          string
+	ProbePath           string // where httpx saved the run's HTTP probe, if it ran
+	ProbeError          string // why the probe failed, if it did
+	ProbeCount          int    // how many httpx output lines the probe returned
+	Error               string
+	Worker              string
+	RequestedAt         time.Time
+	StartedAt           *time.Time
+	FinishedAt          *time.Time
+	Attempt             int64
+	EnumerationComplete bool
+	ProbeComplete       bool
+	CaptureStatus       string
 }
 
 // ReconFinding is one subdomain found for a program, across its runs.
@@ -209,6 +216,16 @@ func (j ReconJob) hasWork() bool {
 // domains to enumerate, hosts or URLs to probe, IP ranges to expand or URL
 // patterns to apply to enumerated hosts.
 func (s *Store) CreateReconJob(ctx context.Context, j ReconJob) (int64, error) {
+	var id int64
+	err := s.Write(ctx, func(tx *Tx) error {
+		var err error
+		id, err = tx.createReconJob(ctx, j)
+		return err
+	})
+	return id, err
+}
+
+func (t *Tx) createReconJob(ctx context.Context, j ReconJob) (int64, error) {
 	if !j.hasWork() {
 		return 0, errors.New("recon job has no targets")
 	}
@@ -229,12 +246,16 @@ func (s *Store) CreateReconJob(ctx context.Context, j ReconJob) (int64, error) {
 		return 0, fmt.Errorf("encode recon URL patterns: %w", err)
 	}
 	var id int64
-	err = s.db.W.QueryRowContext(ctx, `
+	err = t.tx.QueryRowContext(ctx, `
 		INSERT INTO recon_jobs (program_id, kind, target, target_kind, targets, probe_targets, cidr_targets, url_patterns,
 			requested_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+		WHERE NOT EXISTS (SELECT 1 FROM recon_jobs WHERE program_id = ? AND kind = ? AND target = ? AND status IN ('queued', 'running', 'paused')) RETURNING id`,
 		j.ProgramID, j.Kind, j.Target, j.TargetKind, string(targets), string(probes), string(cidrs), string(patterns),
-		ts(s.Now())).Scan(&id)
+		t.now, j.ProgramID, j.Kind, j.Target).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrReconAlreadyActive
+	}
 	if err != nil {
 		return 0, fmt.Errorf("create recon job: %w", err)
 	}
@@ -252,7 +273,8 @@ func (s *Store) CreateReconJobs(ctx context.Context, jobs []ReconJob) error {
 		stmt, err := t.tx.PrepareContext(ctx, `
 			INSERT INTO recon_jobs (program_id, kind, target, target_kind, targets, probe_targets, cidr_targets, url_patterns,
 				requested_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
+			(SELECT 1 FROM recon_jobs WHERE program_id = ? AND kind = ? AND target = ? AND status IN ('queued', 'running', 'paused'))`)
 		if err != nil {
 			return fmt.Errorf("prepare recon job: %w", err)
 		}
@@ -278,7 +300,7 @@ func (s *Store) CreateReconJobs(ctx context.Context, jobs []ReconJob) error {
 				return fmt.Errorf("encode recon URL patterns: %w", err)
 			}
 			if _, err := stmt.ExecContext(ctx, j.ProgramID, j.Kind, j.Target, j.TargetKind, string(targets),
-				string(probes), string(cidrs), string(patterns), t.now); err != nil {
+				string(probes), string(cidrs), string(patterns), t.now, j.ProgramID, j.Kind, j.Target); err != nil {
 				return fmt.Errorf("create recon job: %w", err)
 			}
 		}
@@ -305,7 +327,8 @@ const reconJobSelect = `
 		j.status, j.result_count, j.output_path,
 		j.probe_path, j.probe_error,
 		(SELECT COUNT(*) FROM recon_probe_lines pl WHERE pl.job_id = j.id),
-		j.error, j.worker, j.requested_at, j.started_at, j.finished_at
+		j.error, j.worker, j.requested_at, j.started_at, j.finished_at,
+		j.attempt, j.enumeration_complete, j.probe_complete, j.capture_status
 	FROM recon_jobs j JOIN programs p ON p.id = j.program_id`
 
 type reconScanner interface {
@@ -319,7 +342,7 @@ func scanReconJob(sc reconScanner) (*ReconJob, error) {
 	if err := sc.Scan(&j.ID, &j.ProgramID, &j.Program.Platform, &j.Program.Handle, &j.Program.Name,
 		&j.Program.URL, &j.Program.Private, &j.Program.State, &j.Kind, &j.Target, &j.TargetKind, &targets, &probes,
 		&cidrs, &patterns, &j.Status, &j.ResultCount, &j.OutputPath, &j.ProbePath, &j.ProbeError, &j.ProbeCount, &j.Error,
-		&j.Worker, &requested, &started, &finished); err != nil {
+		&j.Worker, &requested, &started, &finished, &j.Attempt, &j.EnumerationComplete, &j.ProbeComplete, &j.CaptureStatus); err != nil {
 		return nil, err
 	}
 	j.Program.ID = j.ProgramID
@@ -496,7 +519,7 @@ func (s *Store) ClaimReconJob(ctx context.Context, worker string) (*ReconJob, er
 			return fmt.Errorf("pick recon job: %w", err)
 		}
 		res, err := t.tx.ExecContext(ctx, `
-			UPDATE recon_jobs SET status = 'running', started_at = ?, worker = ?
+			UPDATE recon_jobs SET status = 'running', started_at = ?, worker = ?, attempt = attempt + 1
 			WHERE id = ? AND status = 'queued'`, t.now, worker, id)
 		if err != nil {
 			return fmt.Errorf("claim recon job: %w", err)
@@ -520,15 +543,37 @@ func (s *Store) ClaimReconJob(ctx context.Context, worker string) (*ReconJob, er
 // them (one row per probed host), updates the program's findings and marks
 // the job done. probePath and probeError are empty when the probe didn't run
 // or failed. It returns how many result lines were kept.
-func (s *Store) CompleteReconJob(ctx context.Context, id int64, worker, outputPath, probePath, probeError string, results []string, probes []ReconProbe) (int, error) {
+func (s *Store) CompleteReconJob(ctx context.Context, id int64, worker, outputPath, probePath, probeError string, results []string, probes []ReconProbe, options ...ReconCompletion) (int, error) {
+	// Internal callers may supply complete snapshots. Worker uploads must pass
+	// explicit completeness and the claim attempt (see apiReconComplete).
+	completion := ReconCompletion{EnumerationComplete: true, ProbeComplete: probeError == ""}
+	if len(options) > 0 {
+		completion = options[0]
+	}
+	completion.ProbeComplete = completion.ProbeComplete && probeError == ""
+	if completion.CaptureStatus != "complete" && completion.CaptureStatus != "partial" && completion.CaptureStatus != "failed" && completion.CaptureStatus != "skipped" {
+		completion.CaptureStatus = "unknown"
+	}
 	err := s.Write(ctx, func(t *Tx) error {
 		var programID int64
-		var status string
-		if err := t.tx.QueryRowContext(ctx, `SELECT program_id, status FROM recon_jobs WHERE id = ?`, id).
-			Scan(&programID, &status); errors.Is(err, sql.ErrNoRows) {
+		var status, assigned string
+		var attempt int64
+		if err := t.tx.QueryRowContext(ctx, `SELECT program_id, status, worker, attempt FROM recon_jobs WHERE id = ?`, id).
+			Scan(&programID, &status, &assigned, &attempt); errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		} else if err != nil {
 			return fmt.Errorf("read recon job: %w", err)
+		}
+		if len(options) > 0 {
+			if assigned != worker || completion.Attempt != attempt && (completion.Attempt != 0 || attempt != 1) {
+				return ErrReconNotRunning
+			}
+			if status == ReconDone {
+				return nil // Retry after an acknowledged/lost upload is idempotent.
+			}
+			if status != ReconRunning {
+				return ErrReconNotRunning
+			}
 		}
 		if status != ReconQueued && status != ReconRunning {
 			return ErrReconNotRunning
@@ -537,7 +582,7 @@ func (s *Store) CompleteReconJob(ctx context.Context, id int64, worker, outputPa
 		if err := t.tx.QueryRowContext(ctx, `SELECT kind FROM recon_jobs WHERE id = ?`, id).Scan(&kind); err != nil {
 			return fmt.Errorf("read recon job kind: %w", err)
 		}
-		if err := t.RecordReconDiffTx(ctx, id, programID, kind, results, probes); err != nil {
+		if err := t.RecordReconDiffTx(ctx, id, programID, kind, results, probes, completion); err != nil {
 			return fmt.Errorf("record recon changes: %w", err)
 		}
 		res, err := t.tx.PrepareContext(ctx, `INSERT OR IGNORE INTO recon_results (job_id, subdomain, first_seen_at) VALUES (?, ?, ?)`)
@@ -578,8 +623,10 @@ func (s *Store) CompleteReconJob(ctx context.Context, id int64, worker, outputPa
 		}
 		if _, err := t.tx.ExecContext(ctx, `
 			UPDATE recon_jobs SET status = 'done', result_count = ?, output_path = ?, probe_path = ?,
-				probe_error = ?, error = '', worker = ?, finished_at = ? WHERE id = ?`,
-			len(results), outputPath, probePath, probeError, worker, t.now, id); err != nil {
+				probe_error = ?, error = '', worker = ?, finished_at = ?,
+				enumeration_complete = ?, probe_complete = ?, capture_status = ? WHERE id = ?`,
+			len(results), outputPath, probePath, probeError, worker, t.now,
+			completion.EnumerationComplete, completion.ProbeComplete, completion.CaptureStatus, id); err != nil {
 			return fmt.Errorf("finish recon job: %w", err)
 		}
 		return nil
@@ -592,10 +639,16 @@ func (s *Store) CompleteReconJob(ctx context.Context, id int64, worker, outputPa
 
 // FailReconJob marks a job failed, with the worker's reason (bounded by the
 // caller), unless it already finished or was canceled.
-func (s *Store) FailReconJob(ctx context.Context, id int64, worker, msg string) error {
+func (s *Store) FailReconJob(ctx context.Context, id int64, worker, msg string, attempts ...int64) error {
+	where := ""
+	var args []any
+	if len(attempts) > 0 {
+		where = " AND status = 'running' AND worker = ? AND (attempt = ? OR (? = 0 AND attempt = 1))"
+		args = append(args, worker, attempts[0], attempts[0])
+	}
 	res, err := s.db.W.ExecContext(ctx, `
 		UPDATE recon_jobs SET status = 'failed', error = ?, worker = ?, finished_at = ?
-		WHERE id = ? AND status IN ('queued', 'running')`, msg, worker, ts(s.Now()), id)
+		WHERE id = ? AND status IN ('queued', 'running')`+where, append([]any{msg, worker, ts(s.Now()), id}, args...)...)
 	if err != nil {
 		return fmt.Errorf("fail recon job: %w", err)
 	}
@@ -642,6 +695,7 @@ func (s *Store) PauseReconJob(ctx context.Context, id int64) error {
 
 // ResumeReconJob queues one paused job again.
 func (s *Store) ResumeReconJob(ctx context.Context, id int64) error {
+	//nolint:gosec // marks contains only ? placeholders; IDs and worker are bound
 	res, err := s.db.W.ExecContext(ctx, `
 		UPDATE recon_jobs SET status = 'queued', started_at = NULL, finished_at = NULL,
 			worker = '', error = ''
@@ -701,6 +755,8 @@ func (s *Store) ReconPausedJobs(ctx context.Context, worker string) ([]int64, er
 // ReleaseReconJobs puts the given jobs claimed by a worker back in the
 // queue when a per-job pause ends its batch. Paused jobs stay paused; only
 // jobs still running under that worker are returned.
+//
+//nolint:gosec // concatenated marks are generated placeholders; all values are bound
 func (s *Store) ReleaseReconJobs(ctx context.Context, worker string, ids []int64) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
@@ -712,6 +768,7 @@ func (s *Store) ReleaseReconJobs(ctx context.Context, worker string, ids []int64
 		marks[i] = "?"
 		args = append(args, id)
 	}
+	//nolint:gosec // only generated ? placeholders are concatenated; all values are bound
 	res, err := s.db.W.ExecContext(ctx, `
 		UPDATE recon_jobs SET status = 'queued', started_at = NULL, finished_at = NULL,
 			worker = '', error = ''
@@ -1193,6 +1250,7 @@ func (s *Store) ReconResults(ctx context.Context, jobID int64, q string, limit, 
 	if limit <= 0 {
 		limit = 500
 	}
+	//nolint:gosec // where is static SQL; search input is a bound parameter
 	rows, err := s.db.R.QueryContext(ctx, `
 		SELECT subdomain, first_seen_at FROM recon_results`+where+`
 		ORDER BY subdomain LIMIT ? OFFSET ?`, append(args, limit, max(0, offset))...)
@@ -1215,6 +1273,8 @@ func (s *Store) ReconResults(ctx context.Context, jobID int64, q string, limit, 
 
 // ReconFindings returns a page of a program's subdomains, newest sighting
 // first, and the total matching q.
+//
+//nolint:gosec // where contains only static clauses; values are bound
 func (s *Store) ReconFindings(ctx context.Context, programID int64, q string, limit, offset int) ([]ReconFinding, int, error) {
 	where, args := ` WHERE program_id = ?`, []any{programID}
 	if q != "" {
@@ -1303,6 +1363,8 @@ func scanReconProbe(sc reconScanner) (*ReconProbe, error) {
 
 // ReconProbeLines returns a page of one run's httpx results, matching q on
 // the host and its fields, in httpx's order, and the total matching.
+//
+//nolint:gosec // columns and where are static SQL; values are bound
 func (s *Store) ReconProbeLines(ctx context.Context, jobID int64, q string, limit, offset int) ([]ReconProbe, int, error) {
 	where, args := ` WHERE job_id = ?`, []any{jobID}
 	if q != "" {
@@ -1427,6 +1489,8 @@ func (s *Store) ReconResultPrograms(ctx context.Context) ([]ReconResultProgram, 
 
 // ReconAllFindings returns a page of every program's subdomains, newest
 // sighting first unless sorted otherwise, and the total matching.
+//
+//nolint:gosec // static filter/order fragments; all user search values are bound
 func (s *Store) ReconAllFindings(ctx context.Context, f ReconResultsFilter) ([]ReconFindingRow, int, error) {
 	where, args := reconIDsWhere("f.program_id", f.Programs)
 	if f.Query != "" {
@@ -1533,6 +1597,8 @@ func (s *Store) ReconAllProbes(ctx context.Context, f ReconResultsFilter) ([]Rec
 
 // EachReconFindingAll calls fn for every subdomain across programs, in
 // name order, for the raw export.
+//
+//nolint:gosec // static filter fragments; all user search values are bound
 func (s *Store) EachReconFindingAll(ctx context.Context, q string, fn func(string) error) error {
 	where, args := "", []any{}
 	if q != "" {
@@ -1609,6 +1675,8 @@ func reconProgramWhere(q, platformName string) (string, []any) {
 // subdomains were found already, and whether there is something to enumerate
 // or probe. A program with no in-scope hosts is still listed so the page
 // accounts for every open program; it just can't be picked.
+//
+//nolint:gosec // static filter fragments; all user search values are bound
 func (s *Store) ReconPrograms(ctx context.Context, q, platformName string, limit, offset int) ([]ReconProgram, int, error) {
 	where, args := reconProgramWhere(q, platformName)
 	var total int
@@ -1653,6 +1721,8 @@ func (s *Store) ReconQueueableCount(ctx context.Context, q, platformName string)
 // platformName (when set), for queueing a whole-program run for each without
 // loading each program's page. Programs with no in-scope host or URL are
 // left out.
+//
+//nolint:gosec // static filter fragments; all user search values are bound
 func (s *Store) ReconScopes(ctx context.Context, q, platformName string) ([]ReconScopeProgram, error) {
 	where, args := reconProgramWhere(q, platformName)
 	where += ` AND e.in_scope = 1 AND e.removed_at IS NULL`

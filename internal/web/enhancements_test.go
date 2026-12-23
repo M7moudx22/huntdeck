@@ -186,7 +186,7 @@ func TestSavedViewsPageAndAPI(t *testing.T) {
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/views?msg=view-saved" {
 		t.Fatalf("save view = %d %q", res.StatusCode, res.Header.Get("Location"))
 	}
-	res, body = e.do(c, "GET", "/views", nil, nil)
+	_, body = e.do(c, "GET", "/views", nil, nil)
 	if !strings.Contains(body, "Paid open") || !strings.Contains(body, "sort=paid90") {
 		t.Errorf("saved view not listed: %s", body)
 	}
@@ -280,14 +280,14 @@ func TestPortabilityPageAndAPI(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &doc); err != nil || len(doc.SavedViews) != 1 {
 		t.Fatalf("API export = %+v, %v", doc, err)
 	}
-	// Import through the API: a view and a flag arrive, already-present data is kept.
+	// Merge import preserves the existing view instead of overwriting it.
 	raw, _ := json.Marshal(doc)
 	res, body = postRaw(t, e, "/api/v1/portability/import", string(raw))
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("API import = %d: %s", res.StatusCode, body)
 	}
 	var result apiPortableImportResultJSON
-	if err := json.Unmarshal([]byte(body), &result); err != nil || result.Views != 1 || result.Flags != 1 {
+	if err := json.Unmarshal([]byte(body), &result); err != nil || result.Views != 0 || result.Skipped != 1 || result.Flags != 1 {
 		t.Fatalf("API import result = %+v, %v", result, err)
 	}
 	res, body = postRaw(t, e, "/api/v1/portability/import", "not json")
@@ -572,10 +572,22 @@ func TestReportWorkflowPageAndAPI(t *testing.T) {
 	if res.StatusCode != http.StatusOK || !strings.Contains(body, "Import reports") {
 		t.Fatalf("import page = %d", res.StatusCode)
 	}
+	previewJSON := `[{"platform":"independent","program":"Imported Co","title":"Preview report","state":"accepted","severity":"medium","submitted":"2026-01-15"}]`
+	res, body = e.do(c, "POST", "/reports/import", url.Values{"data": {previewJSON}, "preview": {"1"}}, nil)
+	if res.StatusCode != http.StatusOK || !strings.Contains(body, "Preview report") || !strings.Contains(body, "Nothing saved") {
+		t.Fatalf("preview import = %d %s", res.StatusCode, body)
+	}
+	if all, _ := e.store.MyReports(context.Background(), store.ReportFilter{}); len(all) != 2 {
+		t.Fatalf("preview persisted reports: %d", len(all))
+	}
 	csv := "platform,program,title,state,submitted\nindependent,Imported Co,CSV report,new,2026-11-01\n"
 	res, _ = e.do(c, "POST", "/reports/import", url.Values{"data": {csv}}, nil)
 	if res.StatusCode != http.StatusSeeOther || !strings.Contains(res.Header.Get("Location"), "done=1") {
 		t.Fatalf("CSV import = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
+	res, body = e.do(c, "GET", "/reports/import?done=1&skipped=0", nil, nil)
+	if res.StatusCode != http.StatusOK || !strings.Contains(body, "Imported 1 report.") {
+		t.Fatalf("import done page = %d %s", res.StatusCode, body)
 	}
 	jsonBody := `[{"platform":"independent","program":"Imported Co","title":"JSON report","state":"new","submitted_at":"2026-11-02","payments":[{"kind":"bounty","amount":500,"currency":"USD","awarded_at":"2026-11-03"}]}]`
 	res, _ = e.do(c, "POST", "/reports/import", url.Values{"data": {jsonBody}}, nil)

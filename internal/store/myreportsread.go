@@ -444,40 +444,43 @@ type ReportInput struct {
 
 // AddManualReport stores a report entered by hand and returns its ID.
 func (s *Store) AddManualReport(ctx context.Context, in ReportInput) (int64, error) {
+	var id int64
+	err := s.Write(ctx, func(tx *Tx) error { var err error; id, err = tx.addManualReport(ctx, in); return err })
+	return id, err
+}
+
+func (tx *Tx) addManualReport(ctx context.Context, in ReportInput) (int64, error) {
 	if in.Title == "" || in.SubmittedAt.IsZero() || in.State == "" {
 		return 0, errors.New("a report needs a title, a submission date and a state")
 	}
 	var id int64
-	err := s.Write(ctx, func(tx *Tx) error {
-		var handle, name string
-		if in.ProgramID == nil && in.ProgramName != "" {
-			// A program HuntDeck has, by its name on that platform.
-			id, err := tx.reportProgram(ctx, in.Platform, "", in.ProgramName)
-			if err != nil {
-				return err
-			}
-			in.ProgramID = id
+	var handle, name string
+	if in.ProgramID == nil && in.ProgramName != "" {
+		// A program HuntDeck has, by its name on that platform.
+		id, err := tx.reportProgram(ctx, in.Platform, "", in.ProgramName)
+		if err != nil {
+			return 0, err
 		}
-		if in.ProgramID != nil {
-			if err := tx.tx.QueryRowContext(ctx, `SELECT handle, name FROM programs WHERE id = ?`, *in.ProgramID).Scan(&handle, &name); err != nil {
-				return fmt.Errorf("program: %w", err)
-			}
+		in.ProgramID = id
+	}
+	if in.ProgramID != nil {
+		if err := tx.tx.QueryRowContext(ctx, `SELECT handle, name FROM programs WHERE id = ?`, *in.ProgramID).Scan(&handle, &name); err != nil {
+			return 0, fmt.Errorf("program: %w", err)
 		}
-		if in.ProgramName != "" {
-			name = in.ProgramName
-		}
-		err := tx.tx.QueryRowContext(ctx, `INSERT INTO my_reports (platform, report_key, program_id, program_handle, program_name, title,
+	}
+	if in.ProgramName != "" {
+		name = in.ProgramName
+	}
+	err := tx.tx.QueryRowContext(ctx, `INSERT INTO my_reports (platform, report_key, program_id, program_handle, program_name, title,
 			url, state, severity, submitted_severity, submitted_at, closed_at, source, first_seen_at, updated_at)
 			VALUES (?1, 'manual-' || (SELECT COALESCE(MAX(id), 0) + 1 FROM my_reports), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
 			'manual', ?12, ?12) RETURNING id`,
-			in.Platform, in.ProgramID, handle, name, in.Title, in.URL, in.State, in.Severity, in.SubmittedSeverity,
-			ts(in.SubmittedAt), tsPtr(in.ClosedAt), tx.now).Scan(&id)
-		if err != nil {
-			return err
-		}
-		return tx.setManualPayments(ctx, id, in.Payments, "")
-	})
-	return id, err
+		in.Platform, in.ProgramID, handle, name, in.Title, in.URL, in.State, in.Severity, in.SubmittedSeverity,
+		ts(in.SubmittedAt), tsPtr(in.ClosedAt), tx.now).Scan(&id)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.setManualPayments(ctx, id, in.Payments, "")
 }
 
 // UpdateReport changes the fields in.Set names. On a synced report they're

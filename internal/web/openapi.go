@@ -34,7 +34,7 @@ func apiSchemaRoots() []any {
 		apiTargetListJSON{}, apiChangeListJSON{}, apiDisclosedListJSON{}, apiPaidListJSON{}, apiHostMatchJSON{}, apiBulkMatchJSON{},
 		apiStatsOverviewJSON{}, apiStatsPlatformJSON{}, apiBoardJSON{}, apiMyReportListJSON{}, apiReportsAnalyticsJSON{}, apiTestCredentialsJSON{},
 		apiReconJobListJSON{}, apiReconCreatedJSON{}, apiReconClaimJSON{}, apiReconWorkerListJSON{},
-		apiReconHeartbeatReplyJSON{}, apiReconLogListJSON{}, apiReconLogsStoredJSON{},
+		apiReconHeartbeatReplyJSON{}, apiReconLogListJSON{}, apiReconLogsStoredJSON{}, apiReconFilterJSON{},
 		apiReconChangeListJSON{}, apiReconScheduleListJSON{}, apiReconSchedule{}, apiReconProgramJSON{}, apiReconRetentionJSON{}, apiDiagnosticsJSON{}, apiSavedViewListJSON{}, apiSavedViewJSON{}, store.PortableData{}, apiPortableImportResultJSON{},
 		apiSearchJSON{}, apiCustomSourceListJSON{}, apiCustomSourceCheckJSON{}}
 }

@@ -25,6 +25,12 @@ import (
 // doJSON sends a JSON body, as the worker does.
 func doJSON(t *testing.T, e *testEnv, method, path string, body any) (*http.Response, string) {
 	t.Helper()
+	// Existing flow tests exercise the current worker protocol. Legacy-worker
+	// tests send raw JSON maps so an omitted protocol remains omitted.
+	if claim, ok := body.(apiReconClaimRequest); ok {
+		claim.Protocol = 2
+		body = claim
+	}
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -107,6 +113,9 @@ func TestReconProgramFlow(t *testing.T) {
 		t.Fatalf("heartbeat = %d: %s", res.StatusCode, body)
 	}
 	res, body = doJSON(t, e, http.MethodGet, "/api/v1/recon/worker", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("workers=%d: %s", res.StatusCode, body)
+	}
 	var workers apiReconWorkerListJSON
 	if err := json.Unmarshal([]byte(body), &workers); err != nil || !workers.Online || len(workers.Workers) != 1 ||
 		workers.Workers[0].OutputDir != "/home/hunter/huntdeck-subdomains" {
@@ -141,12 +150,15 @@ func TestReconProgramFlow(t *testing.T) {
 	}
 	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
 	var again apiReconClaimJSON
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("claim=%d: %s", res.StatusCode, body)
+	}
 	if err := json.Unmarshal([]byte(body), &again); err != nil || again.Job == nil || again.Job.ID != job.ID {
 		t.Fatalf("claim after restart = %s", body)
 	}
 
 	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/"+itoa(job.ID)+"/complete", apiReconCompleteJSON{
-		Worker: "wsl", OutputPath: "/home/hunter/huntdeck-subdomains/fake/acme/1_program_subs.txt",
+		Worker: "wsl", Attempt: again.Job.Attempt, OutputPath: "/home/hunter/huntdeck-subdomains/fake/acme/1_program_subs.txt",
 		ProbePath: "/home/hunter/huntdeck-subdomains/fake/acme/1_program_subs_httpx.txt",
 		ProbeResults: []apiReconProbe{{
 			Line: "https://www.acme.example [200] [Example] [nginx] [192.0.2.10]", URL: "https://www.acme.example",
@@ -1195,6 +1207,9 @@ func TestReconAgainAndStatusCounts(t *testing.T) {
 	}
 
 	res, body = doJSON(t, e, http.MethodPost, "/api/v1/recon/jobs/claim", apiReconClaimRequest{Worker: "wsl"})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("claim=%d: %s", res.StatusCode, body)
+	}
 	var claim apiReconClaimJSON
 	if err := json.Unmarshal([]byte(body), &claim); err != nil || claim.Job == nil {
 		t.Fatalf("claim = %s", body)

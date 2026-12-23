@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -272,7 +273,7 @@ func (s *server) deleteNotifyPreset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.Store.DeleteNotifyPreset(r.Context(), id); err != nil {
-		if err == store.ErrNotFound {
+		if errors.Is(err, store.ErrNotFound) {
 			s.renderNotifications(w, r, http.StatusNotFound, "No such preset.")
 			return
 		}

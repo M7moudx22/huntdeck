@@ -117,7 +117,7 @@ func TestMailNotificationsFirstRunAndOnce(t *testing.T) {
 	ctx := context.Background()
 	hook := newSink(t)
 	e.channel("hook", store.NotifyWebhook, Config{URL: hook.srv.URL + "/in"},
-		Rules{Events: []string{EventMailNew}}, true, "")
+		Rules{Events: []string{EventMailNew}, SensitiveMail: true}, true, "")
 	m := &fakeMailSource{emails: []huntmail.Email{
 		{ID: "old", ReceivedAt: e.clock.Add(-time.Hour), HeaderFrom: "Old", Subject: "old code", Codes: []string{"111111"}},
 	}}

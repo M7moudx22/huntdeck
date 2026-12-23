@@ -79,7 +79,7 @@ func NormalizeDomain(raw string) (string, error) {
 	}
 	ascii, err := idna.Lookup.ToASCII(s)
 	if err != nil {
-		return "", fmt.Errorf("%w: %q: %v", ErrNotDomain, raw, err)
+		return "", fmt.Errorf("%w: %q: %w", ErrNotDomain, raw, err)
 	}
 	ascii = strings.TrimSuffix(strings.ToLower(ascii), ".")
 	if !validHostname(ascii) {
@@ -100,7 +100,7 @@ func validHostname(s string) bool {
 			return false
 		}
 		for _, c := range l {
-			if !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-' {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
 				return false
 			}
 		}

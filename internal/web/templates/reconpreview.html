@@ -1,0 +1,11 @@
+{{define "content"}}{{with .Data}}
+<section class="panel"><div class="panel-head"><h2>Recon preview — {{.Program.Name}}</h2></div>
+<div class="panel-body"><p class="muted">No job has been queued. Current scope is checked again at claim and before each probe chunk. A preview is not authorization to test.</p>
+{{if .Blocked}}<p class="flash err">This program is closed, removed, ignored, unavailable for scope, or prohibits automation. Recon will not run.</p>{{end}}
+<dl class="recon-meta"><dt>Domains to enumerate</dt><dd>{{len .Plan.Domains}}</dd><dt>Direct probes</dt><dd>{{len .Plan.Probes}}</dd><dt>IP ranges</dt><dd>{{len .Plan.CIDRs}} (worker expansion budgets apply)</dd><dt>URL patterns</dt><dd>{{len .Plan.Patterns}}</dd><dt>Explicit exclusions</dt><dd>{{.Exclusions}}; these override local additions</dd><dt>Rate limit</dt><dd>{{if .Rate}}{{.Rate}} requests/second, shared across chunks{{else}}Worker defaults{{end}}</dd><dt>Required headers / user agent</dt><dd>{{if .HeaderRequired}}Yes — supplied privately to the worker; not printed here{{else}}None recorded{{end}}</dd><dt>Output directory</dt><dd class="mono">&lt;worker output&gt;/{{.Program.Platform}}/{{.Program.Handle}}/</dd></dl>
+<details><summary>Planned inputs</summary><pre>{{range .Plan.Domains}}{{.}}
+{{end}}{{range .Plan.Probes}}{{.}}
+{{end}}{{range .Plan.CIDRs}}{{.}}
+{{end}}</pre></details>
+{{if not .Blocked}}<form method="post" action="/recon/start"><input type="hidden" name="program" value="{{.Program.Platform}}/{{.Program.Handle}}"><button class="button">Queue whole-program run</button></form>{{end}}
+</div></section>{{end}}{{end}}

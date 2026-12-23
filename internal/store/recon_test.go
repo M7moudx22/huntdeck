@@ -190,8 +190,8 @@ func TestReconStopResumeAndControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ids []int64
-	for range 2 {
-		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconProgramJob,
+	for i := range 2 {
+		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconTargetJob, Target: "host" + strconv.Itoa(i) + ".initech.example",
 			Targets: []string{"initech.example"}})
 		if err != nil {
 			t.Fatal(err)
@@ -280,8 +280,8 @@ func TestReconParallelClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ids []int64
-	for range 12 {
-		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconProgramJob,
+	for i := range 12 {
+		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconTargetJob, Target: "host" + strconv.Itoa(i) + ".hooli.example",
 			Targets: []string{"hooli.example"}})
 		if err != nil {
 			t.Fatal(err)
@@ -635,9 +635,11 @@ func TestPruneReconJobs(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	sequence := 0
 	mk := func() int64 {
 		t.Helper()
-		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconProgramJob, Targets: []string{"acme.example"}})
+		sequence++
+		id, err := s.CreateReconJob(ctx, ReconJob{ProgramID: pid, Kind: ReconTargetJob, Target: "host" + strconv.Itoa(sequence) + ".acme.example", Targets: []string{"acme.example"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -645,9 +647,6 @@ func TestPruneReconJobs(t *testing.T) {
 	}
 	done := func(id int64, sub string) {
 		t.Helper()
-		if _, err := s.ClaimReconJob(ctx, "wsl"); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := s.CompleteReconJob(ctx, id, "wsl", "", "", "", []string{sub}, nil); err != nil {
 			t.Fatal(err)
 		}

@@ -100,6 +100,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import recon_safety as safety
+
 URL = os.environ.get("HUNTDECK_URL", "http://127.0.0.1:8080").rstrip("/")
 NAME = os.environ.get("HUNTDECK_WORKER_NAME") or os.uname().nodename
 SUBFINDER = os.environ.get("HUNTDECK_SUBFINDER", "subfinder")
@@ -189,13 +192,15 @@ CIDR_HOSTS = max(0, int(os.environ.get("HUNTDECK_RECON_CIDR_HOSTS", "65536")))
 # addresses of a large range say nothing (they're mostly the network's own
 # reserved space), so probing them would be noise, not coverage.
 IPV6_MAX_ADDRESSES = 4096
-VERSION = "16"
+VERSION = "17"
 MAX_RESULTS = 1000000
 MAX_PROBE_LINES = 200000
 HEARTBEAT_EVERY = 10  # seconds while a run is going; also how soon a stop reaches it
 LOG_MAX_TEXT = 2000  # characters kept per terminal line
 LOG_BATCH_LINES = 100  # lines posted to HuntDeck in one request
 LOG_QUEUE_SIZE = 20000  # bound on lines waiting for the log sink
+MAX_STORAGE_BYTES = max(0, int(os.environ.get("HUNTDECK_RECON_MAX_BYTES", "0")))
+MIN_FREE_BYTES = max(0, int(os.environ.get("HUNTDECK_RECON_MIN_FREE_BYTES", "268435456")))
 
 _stop = False      # the process is ending (a signal)
 _pause = False     # the queue is stopped: finish this request, then wait
@@ -374,9 +379,15 @@ def emit_command(job, source, cmd):
     if not ids:
         return
     try:
-        text = shlex.join([str(c) for c in cmd])
+        safe = [safety.redact(str(c), job) if isinstance(job, dict) else str(c) for c in cmd]
+        for i, arg in enumerate(safe):
+            if arg in ("-H", "-header") and i + 1 < len(safe):
+                safe[i + 1] = "[redacted header]"
+        text = shlex.join(safe)
     except (TypeError, ValueError):
         text = " ".join(str(c) for c in cmd)
+    if isinstance(job, dict):
+        text = safety.redact(text, job)
     emit_job_log(ids, source, "command", text)
 
 
@@ -442,7 +453,7 @@ def start_logged_process(cmd, job, source, cwd=None):
             if proc.stderr is None:
                 return
             for raw in proc.stderr:
-                line = raw.rstrip("\r\n")
+                line = safety.redact(raw.rstrip("\r\n"), job) if isinstance(job, dict) else raw.rstrip("\r\n")
                 if not line:
                     continue
                 recent.append(line)
@@ -536,7 +547,7 @@ def safe_name(s):
         elif not dash:
             out.append("-")
             dash = True
-    return "".join(out).strip("-") or "recon"
+    return "".join(out).strip(".-") or "recon"
 
 
 def job_dir(job):
@@ -615,6 +626,7 @@ def cidr_hosts(job):
     out = []
     for raw in job.get("cidrs") or []:
         if len(out) >= CIDR_HOSTS:
+            job["_coverage_limited"] = True
             log(f"job #{job['id']}: not expanding more IP ranges: "
                 f"{CIDR_HOSTS} addresses is this job's limit "
                 f"(HUNTDECK_RECON_CIDR_HOSTS)", job=job)
@@ -622,15 +634,18 @@ def cidr_hosts(job):
         try:
             net = ipaddress.ip_network(str(raw).strip(), strict=False)
         except ValueError:
+            job["_coverage_limited"] = True
             log(f"job #{job['id']}: skipping IP range {raw!r}: not a range", job=job)
             continue
         if net.version == 6 and net.num_addresses > IPV6_MAX_ADDRESSES:
+            job["_coverage_limited"] = True
             log(f"job #{job['id']}: skipping IPv6 range {raw} "
                 f"({net.num_addresses} addresses; more than {IPV6_MAX_ADDRESSES})", job=job)
             continue
         addrs = net.hosts() if net.num_addresses > 2 else net
         for addr in addrs:
             if len(out) >= CIDR_HOSTS:
+                job["_coverage_limited"] = True
                 log(f"job #{job['id']}: stopping {raw} at {CIDR_HOSTS} "
                     f"addresses for this job (HUNTDECK_RECON_CIDR_HOSTS)", job=job)
                 break
@@ -960,8 +975,18 @@ def run_subfinder_once(job, out_path, targets, stop):
     """One subfinder invocation for one chunk of a run's targets."""
     if stop():
         return 130, "stopped"
+    try:
+        safety.check_storage(OUT_DIR, MAX_STORAGE_BYTES, MIN_FREE_BYTES)
+    except safety.PolicyError as e:
+        return 1, str(e)
     dir_ = out_path.parent
     dir_.mkdir(parents=True, exist_ok=True)
+    checkpoint = safety.checkpoint_path(OUT_DIR, job, "enumeration", targets)
+    cached = safety.load_checkpoint(checkpoint)
+    if cached is not None:
+        job["_coverage_limited"] = True
+        write_lines(out_path, cached)
+        return 0, ""
     cmd = [SUBFINDER, *verbose_cli_args(ARGS)]
     if len(targets) == 1:
         cmd += ["-d", targets[0]]
@@ -999,6 +1024,8 @@ def run_subfinder_once(job, out_path, targets, stop):
             time.sleep(0.25)
         proc.wait()
         reader.join(timeout=2)
+        if proc.returncode == 0:
+            safety.private_json(checkpoint, read_results(out_path))
         return proc.returncode, "\n".join(recent).strip()
     finally:
         if proc.poll() is None:
@@ -1551,6 +1578,21 @@ def run_httpx_chunk(job, subs_path, part_out, list_path, hosts, stop):
     if stop():
         return "stopped", False
     try:
+        safety.check_storage(OUT_DIR, MAX_STORAGE_BYTES, MIN_FREE_BYTES)
+        hosts = safety.filter_candidates(job, hosts, api, NAME)
+        args = safety.policy_args(job, probe_cli_args(HTTPX_ARGS))
+    except safety.PolicyError as e:
+        return str(e), False
+    if not hosts:
+        return "", False
+    checkpoint = safety.checkpoint_path(OUT_DIR, job, "probe", hosts)
+    cached = safety.load_checkpoint(checkpoint)
+    if cached is not None:
+        job["_coverage_limited"] = True
+        part_out.write_text(cached["text"], encoding="utf-8")
+        Path(str(part_out) + ".json").write_text(cached["json"], encoding="utf-8")
+        return "", False
+    try:
         write_lines(list_path, hosts)
     except OSError as e:
         return f"could not write the probe list: {e}", False
@@ -1559,7 +1601,7 @@ def run_httpx_chunk(job, subs_path, part_out, list_path, hosts, stop):
         work_dir = Path(tempfile.mkdtemp(prefix=f".{part_out.name}.work-", dir=program_dir))
     except OSError as e:
         return f"could not create the probe work directory: {e}", False
-    cmd = [HTTPX, *probe_cli_args(HTTPX_ARGS), "-l", str(list_path), "-o", str(part_out), "-oa"]
+    cmd = [HTTPX, *args, "-l", str(list_path), "-o", str(part_out), "-oa"]
     try:
         try:
             proc, reader, recent = start_logged_process(cmd, job, "httpx", cwd=work_dir)
@@ -1596,6 +1638,10 @@ def run_httpx_chunk(job, subs_path, part_out, list_path, hosts, stop):
                 proc.kill()
                 proc.wait()
             reader.join(timeout=1)
+        if not err and part_out.is_file():
+            json_path = Path(str(part_out) + ".json")
+            safety.private_json(checkpoint, {"text": part_out.read_text(encoding="utf-8", errors="replace"),
+                                           "json": json_path.read_text(encoding="utf-8", errors="replace") if json_path.is_file() else ""})
         return err, timed_out
     finally:
         merge_probe_files(work_dir, program_dir)
@@ -1627,6 +1673,8 @@ def run_httpx(job, subs_path, hosts, stop):
     if HTTPX.strip().lower() in ("", "off"):
         return "", ""
     hosts = dedupe_hosts(hosts)
+    if job.get("policy"):
+        hosts = safety.expand_probes(hosts)
     if not hosts:
         return "", ""
     json_path = Path(str(out_path) + ".json")
@@ -1662,6 +1710,8 @@ def run_httpx(job, subs_path, hosts, stop):
                 leftover.extend(Path(str(part_out) + suffix) for suffix in (".json", ".csv", ".md"))
                 tasks.append((i, part, part_out, part_list))
             workers = max(1, min(HTTPX_CHUNK_JOBS, len(tasks)))
+            if (job.get("policy") or {}).get("rate_limit"):
+                workers = 1  # the limit is per program, not per subprocess
             results = []
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
                 futures = {
@@ -1688,6 +1738,11 @@ def run_httpx(job, subs_path, hosts, stop):
                 part_json = Path(str(part_out) + ".json")
                 append_probe_output(out_path, part_out)
                 append_probe_output(json_path, part_json)
+                if not chunk_err:
+                    seen_hosts, seen_pairs = probe_coverage(part_out, part_json)
+                    missing = [h for h in part if not probe_input_covered(h, seen_hosts, seen_pairs)]
+                    if missing:
+                        chunk_err = "httpx did not report every input"
                 if chunk_err:
                     if chunk_err == "stopped" or stop():
                         stopped = True
@@ -1785,6 +1840,15 @@ def run_screenshots(job, directory, urls, stop):
     """
     if not urls or not HTTPX_SHOT_ARGS:
         return ""
+    if (job.get("policy") or {}).get("capture_allowed") is False:
+        job["_capture_status"] = "skipped"
+        return ""  # headless subresources cannot enforce these program restrictions
+    try:
+        safety.check_storage(OUT_DIR, MAX_STORAGE_BYTES, MIN_FREE_BYTES)
+        urls = safety.filter_candidates(job, urls, api, NAME)
+    except safety.PolicyError as e:
+        job["_capture_status"] = "failed"
+        return str(e)
     program_dir = Path(directory)
     # One capture per host: httpx probed both schemes, and the dashboard falls
     # back to the host's directory for the other, so capturing both only
@@ -1812,6 +1876,7 @@ def run_screenshots(job, directory, urls, stop):
     if todo and not why:
         log(f"job #{job['id']}: {len(todo)} host(s) had no capture "
             f"(the page did not load in a headless browser)", job=job)
+    job["_capture_status"] = "partial" if todo or why else "complete"
     return why
 
 
@@ -1831,7 +1896,7 @@ def screenshot_round(job, program_dir, urls, stop):
             stop_runs(procs)
             clean_shot_files(procs, done + [(list_path, out_path)])
             return f"could not write the screenshot list: {e}"
-        cmd = [HTTPX, *HTTPX_SHOT_ARGS, "-silent", "-l", str(list_path), "-o", str(out_path)]
+        cmd = [HTTPX, *safety.policy_args(job, HTTPX_SHOT_ARGS), "-silent", "-l", str(list_path), "-o", str(out_path)]
         work_dir = Path(tempfile.mkdtemp(prefix=f".{job['id']}_shots_{i}_", dir=program_dir))
         try:
             proc, reader, recent = start_logged_process(cmd, job, "httpx", cwd=work_dir)
@@ -1975,7 +2040,7 @@ def run_one(job):
         log(f"job #{job['id']} failed: the job has no targets", job=job)
         flush_logs()
         api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
-            {"worker": NAME, "error": "the job has no targets"})
+            {"worker": NAME, "attempt": job.get("attempt", 0), "error": "the job has no targets"})
         return
     out_path = job_dir(job) / job_filename(job)
     results = []
@@ -1989,7 +2054,7 @@ def run_one(job):
             log(f"job #{job['id']} failed: subfinder exited {code}: {err[-1000:]}", job=job)
             flush_logs()
             api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
-                {"worker": NAME, "error": (err[-1000:] or f"subfinder exited with status {code}")})
+                {"worker": NAME, "attempt": job.get("attempt", 0), "error": (err[-1000:] or f"subfinder exited with status {code}")})
             prune_old_runs(out_path.parent, KEEP_RUNS)
             return
         if halted():
@@ -2000,6 +2065,12 @@ def run_one(job):
 
     probe_path, probe_err = "", ""
     hosts = dedupe_hosts(results + probes + cidr_hosts(job) + pattern_urls(job, results))
+    if job.get("policy"):
+        hosts = safety.expand_probes(hosts)
+    try:
+        hosts = safety.filter_candidates(job, hosts, api, NAME)
+    except safety.PolicyError as e:
+        hosts, probe_err = [], str(e)
     if hosts:
         heartbeat(job["id"], force=True)
         if halted():
@@ -2025,12 +2096,15 @@ def run_one(job):
         prune_old_runs(out_path.parent, KEEP_RUNS)
         return
     flush_logs()
-    status, done = api("POST", f"/api/v1/recon/jobs/{job['id']}/complete",
-                       {"worker": NAME, "output_path": str(out_path), "results": results,
+    status, done = safety.upload(OUT_DIR, job,
+                       {"worker": NAME, "attempt": job.get("attempt", 0),
+                        "enumeration_complete": not job.get("_coverage_limited", False) and len(results) < MAX_RESULTS,
+                        "probe_complete": not probe_err and HTTPX.strip().lower() not in ("", "off") and not job.get("_coverage_limited", False) and len(probe_results) < MAX_PROBE_LINES,
+                        "capture_status": job.get("_capture_status", "skipped"),
+                        "output_path": str(out_path), "results": results,
                         "probe_path": probe_path, "probe_error": probe_err,
-                        "probe_results": probe_results},
-                       timeout=600)
-    if probe_path:
+                         "probe_results": probe_results}, api)
+    if probe_path and status == 200:
         drop_probe_extras(probe_path)
     if status == 200:
         log(f"job #{job['id']} done: {len(results)} subdomain(s) -> {out_path}"
@@ -2051,7 +2125,12 @@ def claim_jobs():
     jobs, domains, addresses = [], 0, 0
     limit = BATCH_JOBS if BATCH_JOBS > 0 else 1
     while not stopping() and len(jobs) < limit:
-        status, resp = api("POST", "/api/v1/recon/jobs/claim", {"worker": NAME})
+        try:
+            safety.check_storage(OUT_DIR, MAX_STORAGE_BYTES, MIN_FREE_BYTES)
+        except safety.PolicyError as e:
+            log(str(e))
+            return jobs, False
+        status, resp = api("POST", "/api/v1/recon/jobs/claim", {"worker": NAME, "protocol": 2})
         if status == 0:
             return jobs, False
         if status != 200:
@@ -2064,9 +2143,11 @@ def claim_jobs():
         probes = job.get("probes") or []
         if not targets and not probes and not (job.get("cidrs") or job.get("patterns")):
             api("POST", f"/api/v1/recon/jobs/{job['id']}/fail",
-                {"worker": NAME, "error": "the job has no targets"})
+                {"worker": NAME, "attempt": job.get("attempt", 0), "error": "the job has no targets"})
             continue
         jobs.append(job)
+        if job.get("policy"):
+            break  # never mix programs' headers, exclusions or traffic budgets
         domains += len(targets)
         addresses += cidr_count(job)
         if (BATCH_DOMAINS > 0 and domains >= BATCH_DOMAINS) or \
@@ -2136,6 +2217,10 @@ def complete_batch_job(job, results, urls, batch_probe_path, probe_lines, probe_
 def run_batch(jobs):
     """One subfinder -dL and one httpx -l for several jobs, then each job's
     slice is uploaded to it. The jobs keep their own pages and files."""
+    if any(j.get("policy") for j in jobs):
+        for job in jobs:
+            run_one(job)
+        return
     first = jobs[0]
     ids = [job["id"] for job in jobs]
     batch_job = dict(first, _log_job_ids=ids)
@@ -2282,6 +2367,7 @@ def purge_output():
 
 def main():
     global _stop, _last_purge, OUT_DIR
+    os.umask(0o027)  # captures may contain private-program data
     if not OUT_DIR.is_absolute():
         OUT_DIR = Path.cwd() / OUT_DIR
 
@@ -2296,6 +2382,9 @@ def main():
     start_log_sink()
     log(f"worker {NAME}: {URL}, subfinder {SUBFINDER}, output {OUT_DIR}")
     clean_stale_batches()
+    if not safety.retry_uploads(OUT_DIR, api):
+        log("Pending uploads could not be acknowledged; restart the worker once HuntDeck is reachable.")
+        return
     heartbeat(force=True, restarted=True)
     next_cleanup = 0.0
     while not _stop:
@@ -2316,6 +2405,9 @@ def main():
             # the page shows the worker online, and carry on when Resume
             # removes the stop request.
             time.sleep(INTERVAL)
+            continue
+        if not safety.retry_uploads(OUT_DIR, api):
+            time.sleep(min(INTERVAL * 3, 30))
             continue
         jobs, claim_ok = claim_jobs()
         if not jobs:

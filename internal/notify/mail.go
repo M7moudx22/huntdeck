@@ -52,19 +52,45 @@ func (n *Notifier) queueMailNotifications(ctx context.Context, now time.Time) er
 	if n.Mail == nil {
 		return nil
 	}
-	page, err := n.Mail.List(ctx, huntmail.Filter{Limit: 100, NoText: true})
-	if err != nil {
-		return nil // HuntMail being down shouldn't break other notifications
-	}
-	ids := make([]string, 0, len(page.Emails))
-	byID := make(map[string]huntmail.Email, len(page.Emails))
-	for _, e := range page.Emails {
-		ids = append(ids, e.ID)
-		byID[e.ID] = e
-	}
 	set, err := n.Store.Settings(ctx, mailNotifySetting)
 	if err != nil {
 		return err
+	}
+	// Never advance a checkpoint from an incomplete traversal. The timestamp
+	// is persisted across restarts; overlap handles equal-second deliveries.
+	mctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	f := huntmail.Filter{Limit: 100, NoText: true}
+	if since, err := time.Parse(time.RFC3339, set[mailNotifySetting]); err == nil {
+		f.Since = since.Add(-2 * time.Minute)
+	}
+	ids := []string{}
+	byID := map[string]huntmail.Email{}
+	cursors := map[string]bool{}
+	latest, _ := time.Parse(time.RFC3339, set[mailNotifySetting])
+	for pages := 0; ; pages++ {
+		if pages >= 100 || cursors[f.Cursor] {
+			return errors.New("mail notifications: pagination incomplete; checkpoint retained")
+		}
+		cursors[f.Cursor] = true
+		page, err := n.Mail.List(mctx, f)
+		if err != nil {
+			return nil
+		}
+		for _, e := range page.Emails {
+			if _, ok := byID[e.ID]; ok {
+				continue
+			}
+			ids = append(ids, e.ID)
+			byID[e.ID] = e
+			if e.ReceivedAt.After(latest) {
+				latest = e.ReceivedAt
+			}
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		f.Cursor = page.NextCursor
 	}
 	if _, ok := set[mailNotifySetting]; !ok {
 		if _, err := n.Store.RecordMailSeen(ctx, ids, now); err != nil {
@@ -79,6 +105,13 @@ func (n *Notifier) queueMailNotifications(ctx context.Context, now time.Time) er
 	}
 	if _, err := n.Store.RecordMailSeen(ctx, ids, now); err != nil {
 		return err
+	}
+	if !latest.IsZero() {
+		if err := n.Store.Write(ctx, func(tx *store.Tx) error {
+			return tx.PutSetting(ctx, mailNotifySetting, latest.UTC().Format(time.RFC3339))
+		}); err != nil {
+			return err
+		}
 	}
 	pending, err := n.Store.UnnotifiedMailSeen(ctx, 100)
 	if err != nil || len(pending) == 0 {

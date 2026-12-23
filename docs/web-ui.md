@@ -1,5 +1,11 @@
 # The web UI
 
+Fork additions: custom scope supports edit/remove/undo and a bulk validation
+preview. Subdomains has **Preview recon plan**; completed runs show stage
+coverage. Metadata and report imports have rollback-only previews and explicit
+conflict choices. Diagnostics uses a dated background storage estimate.
+See [fork behavior and limitations](fork.md).
+
 ## Workflow additions
 
 - **Recon → Scan domains:** supply domains and an unused directory name for

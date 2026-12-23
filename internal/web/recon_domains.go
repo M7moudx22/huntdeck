@@ -23,15 +23,15 @@ func reconDomains(raw string) ([]string, error) {
 	}) {
 		d := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(token), "*."), ".")
 		if len(d) > 253 || !strings.Contains(d, ".") || net.ParseIP(d) != nil {
-			return nil, errors.New("Enter domain names only, such as example.com; not URLs, IPs or paths.")
+			return nil, errors.New("enter domain names only, such as example.com; not URLs, IPs or paths")
 		}
 		for _, label := range strings.Split(d, ".") {
 			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-				return nil, errors.New("Enter valid domain names, with no empty labels or leading hyphens.")
+				return nil, errors.New("enter valid domain names, with no empty labels or leading hyphens")
 			}
 			for _, c := range label {
-				if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
-					return nil, errors.New("Enter ASCII domain names (use punycode for international names).")
+				if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+					return nil, errors.New("enter ASCII domain names (use punycode for international names)")
 				}
 			}
 		}
@@ -39,11 +39,11 @@ func reconDomains(raw string) ([]string, error) {
 			domains = append(domains, d)
 		}
 		if len(domains) > 500 {
-			return nil, errors.New("Enter at most 500 domains per run.")
+			return nil, errors.New("enter at most 500 domains per run")
 		}
 	}
 	if len(domains) == 0 {
-		return nil, errors.New("Enter at least one domain.")
+		return nil, errors.New("enter at least one domain")
 	}
 	return domains, nil
 }

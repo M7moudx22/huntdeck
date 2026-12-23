@@ -199,7 +199,8 @@ type server struct {
 	// mailSetup is the latest HuntMail setup run (mailsetup.go).
 	mailSetup mailSetupState
 	// started is when this handler was built, for uptime.
-	started time.Time
+	started         time.Time
+	reconUsageCache dirUsageCache
 }
 
 // NewHandler returns the root HTTP handler.
@@ -379,6 +380,10 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.HandleFunc("POST /programs/{platform}/{handle}/ignore", s.setIgnored)
 	mux.HandleFunc("POST /programs/{platform}/{handle}/tags", s.setTags)
 	mux.HandleFunc("POST /programs/{platform}/{handle}/scope/add", s.addManualScope)
+	mux.HandleFunc("POST /programs/{platform}/{handle}/scope/import", s.manualScopeBulk)
+	mux.HandleFunc("GET /programs/{platform}/{handle}/recon/preview", s.reconPreview)
+	mux.HandleFunc("POST /programs/{platform}/{handle}/scope/{entry}/edit", s.addManualScope)
+	mux.HandleFunc("POST /programs/{platform}/{handle}/scope/{entry}/remove", s.manualScopeRemove)
 	mux.HandleFunc("POST /programs/{platform}/{handle}/credentials/check", s.checkCreds)
 	mux.HandleFunc("POST /programs/{platform}/{handle}/email/new", s.newMailAddress)
 	mux.HandleFunc("POST /programs/{platform}/{handle}/email/{id}/note", s.noteMailAddress)
@@ -434,6 +439,7 @@ func (s *server) apiRoutes() []apiRoute {
 		{"POST /api/v1/recon/jobs/claim", s.apiReconClaim},
 		{"POST /api/v1/recon/jobs/release", s.apiReconRelease},
 		{"POST /api/v1/recon/jobs/{id}/complete", s.apiReconComplete},
+		{"POST /api/v1/recon/jobs/{id}/filter", s.apiReconFilter},
 		{"POST /api/v1/recon/jobs/{id}/fail", s.apiReconFail},
 		{"POST /api/v1/recon/logs", s.apiReconLogs},
 		{"GET /api/v1/recon/jobs/{id}/logs", s.apiReconJobLogs},

@@ -2,7 +2,8 @@
 // reports, mail and pages. Enter opens the highlighted hit; Tab and arrow
 // keys move; Esc closes. It only talks to HuntDeck's own API.
 (() => {
-  let dlg, input, list, status, timer, seq = 0, hits = [], active = -1, opener = null;
+  let dlg, input, list, status, timer, controller, seq = 0, hits = [], active = -1, opener = null;
+  const invalidate = () => { ++seq; clearTimeout(timer); controller?.abort(); controller = null; };
 
   const build = () => {
     dlg = document.createElement("dialog");
@@ -20,7 +21,7 @@
     list = dlg.querySelector(".palette-list");
     status = dlg.querySelector(".palette-status");
     input.addEventListener("input", () => {
-      clearTimeout(timer);
+      invalidate();
       timer = setTimeout(run, 120);
     });
     input.addEventListener("keydown", (e) => {
@@ -38,6 +39,7 @@
     });
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
     dlg.addEventListener("close", () => {
+      invalidate();
       if (opener && opener.isConnected) opener.focus();
       opener = null;
     });
@@ -74,6 +76,7 @@
   };
 
   const run = async () => {
+    invalidate();
     const q = input.value.trim();
     if (!q) {
       hits = [];
@@ -83,11 +86,13 @@
       return;
     }
     const mine = ++seq;
+    controller = new AbortController();
     status.textContent = "Searching…";
     try {
-      const res = await fetch("/api/v1/search?q=" + encodeURIComponent(q), { headers: { Accept: "application/json" } });
+      const res = await fetch("/api/v1/search?q=" + encodeURIComponent(q), { headers: { Accept: "application/json" }, signal: controller.signal });
+      if (!res.ok) throw new Error("Search unavailable");
       const doc = await res.json();
-      if (mine !== seq) return;
+      if (mine !== seq || !dlg.open) return;
       hits = Array.isArray(doc.hits) ? doc.hits.filter((h) => h && typeof h.url === "string" && typeof h.title === "string") : [];
       if (doc.more && typeof doc.more === "string") {
         hits.push({ kind: "all", title: "See all results for “" + q + "”", subtitle: "Full search page", url: doc.more });
@@ -105,6 +110,7 @@
 
   const open = (src) => {
     if (!dlg) build();
+    invalidate();
     opener = src || null;
     dlg.showModal();
     input.value = "";

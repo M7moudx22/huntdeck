@@ -1,7 +1,12 @@
 services:
   huntdeck:
-    image: ghcr.io/mdpsec/huntdeck:latest
-    build: .
+    # Always build this checkout: never silently run the upstream image.
+    image: huntdeck-ai:local
+    pull_policy: build
+    build:
+      context: .
+      args:
+        VERSION: ai-updates
     restart: unless-stopped
     init: true # reaps the login browser's child processes
     ports:

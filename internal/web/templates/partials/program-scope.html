@@ -14,6 +14,7 @@
         <button type="submit" class="button secondary small">Add asset</button>
       </form>
     </details>{{end}}
+    {{if not readOnly}}<details class="panel-body"><summary class="button secondary small">Import custom assets</summary><form method="post" action="/programs/{{$p.Platform}}/{{$p.Handle}}/scope/import"><label>One asset per line <textarea name="identifiers" rows="5" required maxlength="250000" placeholder="*.example.com&#10;api.example.net"></textarea></label><label>Scope <select name="side"><option value="in">In scope</option><option value="out">Out of scope</option></select></label><button class="button secondary small">Validate and preview</button></form></details>{{end}}
     <div class="scope-bar">
       <nav class="seg" aria-label="Which entries">{{range $s.Segments}}<a{{if .On}} class="on" aria-current="true"{{end}} href="{{.URL}}">{{.Label}} <em>{{num .Count}}</em></a>{{end}}</nav>
       <form class="scope-search" method="get" role="search">
@@ -40,7 +41,19 @@
           {{if $s.Bounty}}<td class="sc-bounty">{{if .BountyEligible}}<span class="chip yes">bounty</span>{{else}}<span class="zero" title="Not bounty-eligible">no bounty</span>{{end}}</td>{{end}}
           {{if $s.Severity}}<td class="sc-sev">{{with .MaxSeverity}}{{if ne . "none"}}<span class="sev {{.}}">{{.}}</span>{{else}}<span class="zero" title="No maximum severity">—</span>{{end}}{{else}}<span class="zero" title="No maximum severity given">—</span>{{end}}</td>{{end}}
           <td class="sc-added nowrap">{{if eq $s.Show "removed"}}{{with .RemovedAt}}<span class="when" title="{{datetime .}}">{{date .}}</span>{{end}}{{else}}{{$byPlatform := .AddedByPlatform}}{{$bound := .AddedBound}}{{with .AddedAt}}<span class="when{{if and (recent .) (not $bound)}} fresh{{end}}" title="{{if $byPlatform}}Added to the program {{datetime .}}{{template "age-ago" .}}{{else if $bound}}In scope by {{datetime .}}{{template "age-ago" .}}, where the platform's history starts{{else}}Added {{datetime .}}{{template "age-ago" .}} (from the platform's scope history, or when HuntDeck saw it appear){{end}}">{{if $bound}}≤ {{end}}{{date .}}</span>{{else}}<span class="zero" title="Already in scope when HuntDeck started tracking; the platform doesn't date its assets">—</span>{{end}}{{end}}</td>
-          <td class="sc-notes notes">{{with .Instruction}}{{$note := .}}{{with notePreview .}}<details class="note"><summary>{{.}}</summary>{{with noteRest $note}}<div class="pre">{{.}}</div>{{end}}</details>{{else}}<span class="note1">{{$note}}</span>{{end}}{{end}}</td>
+          <td class="sc-notes notes">{{with .Instruction}}{{$note := .}}{{with notePreview .}}<details class="note"><summary>{{.}}</summary>{{with noteRest $note}}<div class="pre">{{.}}</div>{{end}}</details>{{else}}<span class="note1">{{$note}}</span>{{end}}{{end}}
+            {{if and .Manual (not readOnly)}}
+              {{if .RemovedAt}}<form method="post" action="/programs/{{$p.Platform}}/{{$p.Handle}}/scope/{{.ID}}/remove"><input type="hidden" name="restore" value="1"><button class="button secondary small">Undo removal</button></form>
+              {{else}}<details><summary class="link small">Edit custom asset</summary>
+                <form method="post" action="/programs/{{$p.Platform}}/{{$p.Handle}}/scope/{{.ID}}/edit">
+                  <label>Asset <input name="identifier" value="{{.Identifier}}" required maxlength="500"></label>
+                  <label>Scope <select name="side"><option value="in"{{if .InScope}} selected{{end}}>In scope</option><option value="out"{{if not .InScope}} selected{{end}}>Out of scope</option></select></label>
+                  <label>Notes <textarea name="instruction" maxlength="8000">{{.Instruction}}</textarea></label><button class="button secondary small">Save asset</button>
+                </form>
+                <form method="post" action="/programs/{{$p.Platform}}/{{$p.Handle}}/scope/{{.ID}}/remove"><button class="button secondary small">Remove custom asset</button></form>
+              </details>{{end}}
+            {{end}}
+          </td>
         </tr>
       {{end}}
       </tbody>

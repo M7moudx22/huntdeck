@@ -69,8 +69,10 @@ func (s *server) runSearch(ctx context.Context, q string, limit int) searchResul
 	if limit <= 0 || limit > 20 {
 		limit = 8
 	}
+	// Enforce one total budget across categories, not a budget per source.
 	lq := strings.ToLower(q)
 
+	more := "/search/all?" + url.Values{"q": {q}}.Encode()
 	// Pages and tools: name matches first.
 	for _, p := range searchPages {
 		if s.ReadOnly && searchPageHiddenInReadOnly(p.Path) {
@@ -79,6 +81,7 @@ func (s *server) runSearch(ctx context.Context, q string, limit int) searchResul
 		if strings.Contains(strings.ToLower(p.Title), lq) || strings.Contains(strings.ToLower(p.Hint), lq) {
 			res.Hits = append(res.Hits, searchHit{Kind: "page", Title: p.Title, Subtitle: p.Hint, URL: p.Path})
 			if len(res.Hits) >= limit {
+				res.More = more
 				return res
 			}
 		}
@@ -87,6 +90,11 @@ func (s *server) runSearch(ctx context.Context, q string, limit int) searchResul
 	// Hosts and URLs: offer the scope check straight away.
 	if looksLikeHost(q) {
 		res.Hits = append([]searchHit{{Kind: "scope", Title: "Check scope for " + q, Subtitle: "Which programs cover it", URL: "/match?" + url.Values{"q": {q}}.Encode()}}, res.Hits...)
+	}
+	if len(res.Hits) >= limit {
+		res.Hits = res.Hits[:limit]
+		res.More = more
+		return res
 	}
 
 	// Programs.
@@ -98,6 +106,10 @@ func (s *server) runSearch(ctx context.Context, q string, limit int) searchResul
 			}
 			res.Hits = append(res.Hits, searchHit{Kind: "program", Title: p.Name, Subtitle: sub,
 				URL: "/programs/" + url.PathEscape(p.Platform) + "/" + url.PathEscape(p.Handle)})
+			if len(res.Hits) >= limit {
+				res.More = "/search/all?" + url.Values{"q": {q}}.Encode()
+				return res
+			}
 		}
 	}
 
@@ -115,6 +127,10 @@ func (s *server) runSearch(ctx context.Context, q string, limit int) searchResul
 				}
 				sub += r.Platform
 				res.Hits = append(res.Hits, searchHit{Kind: "report", Title: r.Title, Subtitle: sub, URL: "/reports/" + itoa64(r.ID)})
+				if len(res.Hits) >= limit {
+					res.More = "/search/all?" + url.Values{"q": {q}}.Encode()
+					return res
+				}
 			}
 		}
 
@@ -131,6 +147,10 @@ func (s *server) runSearch(ctx context.Context, q string, limit int) searchResul
 					}
 					res.Hits = append(res.Hits, searchHit{Kind: "mail", Title: title, Subtitle: firstNonEmpty(e.HeaderFrom, e.From) + " · " + e.To,
 						URL: "/email/" + url.PathEscape(e.ID)})
+					if len(res.Hits) >= limit {
+						res.More = "/search/all?" + url.Values{"q": {q}}.Encode()
+						return res
+					}
 				}
 			}
 		}
@@ -178,7 +198,7 @@ type apiSearchJSON struct {
 func (s *server) apiSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	res := s.runSearch(r.Context(), q, 8)
-	out := apiSearchJSON{Query: res.Query, Hits: res.Hits, More: res.More}
+	out := apiSearchJSON(res)
 	if out.Hits == nil {
 		out.Hits = []searchHit{}
 	}

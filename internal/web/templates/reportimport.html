@@ -3,15 +3,20 @@
 <section class="panel">
   <div class="panel-head"><h2>Import reports by hand</h2><span class="aside">adds reports as your own; nothing is read from a platform</span></div>
   <div class="panel-body">
-    {{if .Done}}<p class="note">Imported {{.Done}} {{plural .Done "report" "reports"}}{{if and .Skipped (ne .Skipped "0")}}; skipped {{.Skipped}} that couldn't be read{{end}}.</p>{{end}}
+    {{if .Done}}<p class="note">{{if .IsPreview}}Preview: would import{{else}}Imported{{end}} {{.Done}} report{{if ne .Done "1"}}s{{end}}{{if and .Skipped (ne .Skipped "0")}}; {{.Skipped}} invalid or duplicate rows skipped{{end}}.{{if .IsPreview}} Nothing saved.{{end}}</p>{{end}}
     {{if .Error}}<p class="note bad">{{.Error}}</p>{{end}}
     <form method="post" action="/reports/import">
       <label><span>Paste CSV or JSON</span>
-        <textarea name="data" rows="14" required spellcheck="false" placeholder="platform,program,title,url,state,severity,submitted_severity,submitted,closed&#10;independent,Acme,Reflected XSS,https://example.com/advisory,valid,medium,,2026-01-15,"></textarea></label>
+        <textarea name="data" rows="14" required spellcheck="false" placeholder="platform,program,title,url,state,severity,submitted_severity,submitted,closed&#10;independent,Acme,Reflected XSS,https://example.com/advisory,accepted,medium,,2026-01-15,">{{.Raw}}</textarea></label>
       <p class="note small">JSON accepts an array of report objects or a <code>/reports/export.json</code> file. CSV needs a header row; valid platform values: {{range $i, $p := reportPlatformChoices}}{{if $i}}, {{end}}{{$p}}{{end}}. States are the ones the Reports page uses; severity may be empty.</p>
+      <label>Matching reports <select name="duplicates"><option value="skip">Skip exact matches; never overwrite</option><option value="append"{{if eq .Duplicates "append"}} selected{{end}}>Explicitly import duplicates</option></select></label>
+      <p class="muted small">At most 2000 rows. Valid rows commit atomically; database errors roll back the batch. Preview shows normalized values and invalid row reasons.</p>
+      <button class="button secondary" type="submit" name="preview" value="1">Preview reports</button>
       <button class="button" type="submit">Import reports</button>
       <a class="button secondary" href="/reports">Back to reports</a>
     </form>
+    {{if .Issues}}<ul>{{range .Issues}}<li>{{.}}</li>{{end}}</ul>{{end}}
   </div>
+  {{if .IsPreview}}<div class="table-wrap"><table class="fixed flist rlist cards"><thead><tr><th class="c-prog">Program</th><th class="c-report">Report</th><th class="c-sev">Severity</th><th class="c-state">State</th><th class="c-bounty num">Earned</th><th class="c-submitted">Submitted</th></tr></thead><tbody>{{range .Preview}}<tr><td class="c-prog">{{.ProgramName}}</td><td class="c-report">{{.Title}}</td><td class="c-sev nowrap" data-label="Severity">{{template "rsev" .}}</td><td class="c-state" data-label="State"><span class="rstate {{.StateClass}}">{{.StateLabel}}</span></td><td class="c-bounty num nowrap" data-label="Earned">{{range .Earned}}<span title="{{moneyFull .Value .Currency}}">{{money .Value .Currency}}</span>{{else}}<span class="zero">—</span>{{end}}</td><td class="c-submitted nowrap" data-label="Submitted"><span class="when" title="{{datetime .SubmittedAt}}">{{date .SubmittedAt}}</span></td></tr>{{end}}</tbody></table></div>{{end}}
 </section>
 {{end}}{{end}}

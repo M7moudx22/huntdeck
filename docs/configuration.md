@@ -1,5 +1,10 @@
 # Configuration
 
+For this fork, Compose always builds the checkout. The fork Docker image
+defaults `HUNTDECK_SEED_URL=off` because upstream's migration history differs.
+Use [fork installation and maintenance](fork.md) rather than pulling an
+upstream image. Worker-only storage budgets are documented there too.
+
 Environment variables. Every one can also be read from a file via
 `NAME_FILE=/path`, for Docker secrets. See [.env.example](../.env.example).
 

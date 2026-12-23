@@ -12,8 +12,11 @@ import (
 
 // portabilityData is the Export and import page's data.
 type portabilityData struct {
-	Runs  []store.PortabilityRun
-	Error string
+	Runs     []store.PortabilityRun
+	Error    string
+	Preview  *store.PortableImportResult
+	Raw      string
+	Conflict string
 }
 
 func (s *server) portabilityPage(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +65,7 @@ func (s *server) portabilityImport(w http.ResponseWriter, r *http.Request) {
 			s.renderPortabilityError(w, r, "That form couldn't be read.")
 			return
 		}
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
 		if f, _, err := r.FormFile("file"); err == nil {
 			defer func() { _ = f.Close() }()
 			b, _ := io.ReadAll(io.LimitReader(f, 4<<20))
@@ -87,10 +91,15 @@ func (s *server) portabilityImport(w http.ResponseWriter, r *http.Request) {
 		s.renderPortabilityError(w, r, "That JSON couldn't be read. Paste a file exported from HuntDeck.")
 		return
 	}
-	res, err := s.Store.ImportPortable(r.Context(), doc)
+	opt := store.PortableImportOptions{DryRun: r.FormValue("preview") == "1", Conflict: r.FormValue("conflict")}
+	res, err := s.Store.ImportPortable(r.Context(), doc, opt)
 	if err != nil {
 		_ = s.Store.RecordPortabilityRun(r.Context(), "import", "user metadata", "", err.Error())
-		s.renderPortabilityError(w, r, err.Error())
+		s.renderPortabilityError(w, r, "Import failed and was rolled back. Check the JSON values and references; no partial changes were kept.")
+		return
+	}
+	if opt.DryRun {
+		s.render(w, r, http.StatusOK, "portability", pageData{Title: "Import preview", Nav: "portability", Data: portabilityData{Preview: &res, Raw: raw, Conflict: opt.Conflict}})
 		return
 	}
 	detail := strconv.Itoa(res.Views) + " views, " + strconv.Itoa(res.Tags) + " program tags, " + strconv.Itoa(res.ReportTags) +
@@ -138,33 +147,22 @@ func (s *server) apiPortableImport(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "The body must be a HuntDeck portable JSON export.")
 		return
 	}
-	res, err := s.Store.ImportPortable(r.Context(), doc)
+	res, err := s.Store.ImportPortable(r.Context(), doc, store.PortableImportOptions{DryRun: r.URL.Query().Get("dry_run") == "1", Conflict: r.URL.Query().Get("conflict")})
 	if err != nil {
-		if strings.Contains(err.Error(), "format/version") || strings.Contains(err.Error(), "too many entries") {
+		if strings.Contains(err.Error(), "format/version") || strings.Contains(err.Error(), "too many entries") || strings.Contains(err.Error(), "invalid") {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		s.apiServerError(w, r, err)
 		return
 	}
-	_ = s.Store.RecordPortabilityRun(r.Context(), "import", "api", portableImportSummary(res), "")
-	writeJSON(w, http.StatusOK, apiPortableImportResultJSON{Views: res.Views, Tags: res.Tags, ReportTags: res.ReportTags,
-		Addresses: res.Addresses, Flags: res.Flags, Presets: res.Presets, Reports: res.Reports, Notes: res.Notes,
-		Reminders: res.Reminders, Skipped: res.Skipped})
+	if !res.DryRun {
+		_ = s.Store.RecordPortabilityRun(r.Context(), "import", "api", portableImportSummary(res), "")
+	}
+	writeJSON(w, http.StatusOK, apiPortableImportResultJSON(res))
 }
 
-type apiPortableImportResultJSON struct {
-	Views      int `json:"views"`
-	Tags       int `json:"tags"`
-	ReportTags int `json:"report_tags"`
-	Addresses  int `json:"addresses"`
-	Flags      int `json:"flags"`
-	Presets    int `json:"presets"`
-	Reports    int `json:"reports"`
-	Notes      int `json:"notes"`
-	Reminders  int `json:"reminders"`
-	Skipped    int `json:"skipped"`
-}
+type apiPortableImportResultJSON store.PortableImportResult
 
 func portableImportSummary(r store.PortableImportResult) string {
 	return strconv.Itoa(r.Views) + " views, " + strconv.Itoa(r.Tags) + " program tags, " + strconv.Itoa(r.ReportTags) + " report tags, " + strconv.Itoa(r.Reports) + " reports"

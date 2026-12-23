@@ -65,17 +65,22 @@ type apiReconProbe struct {
 }
 
 type apiReconCompleteJSON struct {
-	Worker       string          `json:"worker"`
-	OutputPath   string          `json:"output_path"`
-	ProbePath    string          `json:"probe_path,omitempty"`    // where httpx saved its file
-	ProbeError   string          `json:"probe_error,omitempty"`   // why the probe failed, if it did
-	ProbeResults []apiReconProbe `json:"probe_results,omitempty"` // one per attempted host
-	Results      []string        `json:"results"`
+	Attempt             int64           `json:"attempt,omitempty"`
+	EnumerationComplete bool            `json:"enumeration_complete"`
+	ProbeComplete       bool            `json:"probe_complete"`
+	CaptureStatus       string          `json:"capture_status,omitempty"`
+	Worker              string          `json:"worker"`
+	OutputPath          string          `json:"output_path"`
+	ProbePath           string          `json:"probe_path,omitempty"`    // where httpx saved its file
+	ProbeError          string          `json:"probe_error,omitempty"`   // why the probe failed, if it did
+	ProbeResults        []apiReconProbe `json:"probe_results,omitempty"` // one per attempted host
+	Results             []string        `json:"results"`
 }
 
 type apiReconFailJSON struct {
-	Worker string `json:"worker"`
-	Error  string `json:"error"`
+	Attempt int64  `json:"attempt,omitempty"`
+	Worker  string `json:"worker"`
+	Error   string `json:"error"`
 }
 
 type apiReconHeartbeatJSON struct {
@@ -100,7 +105,8 @@ type apiReconHeartbeatReplyJSON struct {
 }
 
 type apiReconClaimRequest struct {
-	Worker string `json:"worker"`
+	Worker   string `json:"worker"`
+	Protocol int    `json:"protocol,omitempty"`
 }
 
 type apiReconReleaseJSON struct {
@@ -130,6 +136,7 @@ func reconJobJSON(j store.ReconJob) apiReconJob {
 		patterns = append(patterns, apiReconPattern{Scheme: p.Scheme, Host: p.Host, Base: p.Base, Path: p.Path})
 	}
 	return apiReconJob{ID: j.ID, Program: refJSON(j.Program), Kind: j.Kind, Target: j.Target, TargetKind: j.TargetKind,
+		Attempt: j.Attempt, EnumerationComplete: j.EnumerationComplete, ProbeComplete: j.ProbeComplete, CaptureStatus: j.CaptureStatus,
 		Targets: append([]string{}, j.Targets...), Probes: append([]string{}, j.Probes...),
 		CIDRs: append([]string{}, j.CIDRs...), Patterns: patterns,
 		Status: j.Status, Results: j.ResultCount, ProbeCount: j.ProbeCount,
@@ -342,29 +349,40 @@ func (s *server) apiReconClaim(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "Name the worker.")
 		return
 	}
-	j, err := s.Store.ClaimReconJob(r.Context(), strings.TrimSpace(in.Worker))
+	in.Worker = strings.TrimSpace(in.Worker)
+	j, err := s.Store.ClaimReconJob(r.Context(), in.Worker)
 	if err != nil {
 		s.apiServerError(w, r, err)
 		return
 	}
-	if j != nil && j.Kind == store.ReconProgramJob {
-		// A whole-program job runs what's in scope now, not the snapshot from
-		// when it was queued: scope entries added since (or root domains the
-		// planner now enumerates in jobs queued before that change) are
-		// included. If the program can't be read, its saved plan still runs.
-		if p, err := s.Store.Program(r.Context(), j.Program.Platform, j.Program.Handle); err == nil {
-			if plan := programReconPlan(p); plan.hasWork() {
-				if err := s.Store.UpdateReconJobPlan(r.Context(), j.ID, plan.Domains, plan.Probes, plan.CIDRs, plan.Patterns); err != nil {
-					s.Log.Warn("recon claim: refresh job plan", "job", j.ID, "error", err)
-				} else {
-					j.Targets, j.Probes, j.CIDRs, j.Patterns = plan.Domains, plan.Probes, plan.CIDRs, plan.Patterns
-				}
-			}
-		}
-	}
 	out := apiReconClaimJSON{}
 	if j != nil {
+		p, err := s.Store.Program(r.Context(), j.Program.Platform, j.Program.Handle)
+		if err != nil {
+			// Never fall back to a scope snapshot that could have been revoked.
+			_, _ = s.Store.ReleaseReconJobs(r.Context(), in.Worker, []int64{j.ID})
+			s.apiServerError(w, r, err)
+			return
+		}
+		plan := refreshedReconPlan(j, p)
+		if !reconAutomationAllowed(p) || !plan.hasWork() {
+			_ = s.Store.CancelReconJob(r.Context(), j.ID)
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
+		if in.Protocol < 2 && reconNeedsPolicy(p) {
+			_ = s.Store.FailReconJob(r.Context(), j.ID, in.Worker, "Update the recon worker: this program has exclusions or traffic restrictions.", j.Attempt)
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
+		if err := s.Store.UpdateReconJobPlan(r.Context(), j.ID, plan.Domains, plan.Probes, plan.CIDRs, plan.Patterns); err != nil {
+			_, _ = s.Store.ReleaseReconJobs(r.Context(), in.Worker, []int64{j.ID})
+			s.apiServerError(w, r, err)
+			return
+		}
+		j.Targets, j.Probes, j.CIDRs, j.Patterns = plan.Domains, plan.Probes, plan.CIDRs, plan.Patterns
 		job := reconJobJSON(*j)
+		job.Policy = reconPolicy(p)
 		out.Job = &job
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -396,7 +414,9 @@ func (s *server) apiReconComplete(w http.ResponseWriter, r *http.Request) {
 	results := recon.CleanResults(in.Results)
 	probes := cleanProbeResults(in.ProbeResults)
 	_, err := s.Store.CompleteReconJob(r.Context(), id, strings.TrimSpace(in.Worker), strings.TrimSpace(in.OutputPath),
-		strings.TrimSpace(in.ProbePath), strings.TrimSpace(in.ProbeError), results, probes)
+		strings.TrimSpace(in.ProbePath), strings.TrimSpace(in.ProbeError), results, probes,
+		store.ReconCompletion{Attempt: in.Attempt, EnumerationComplete: in.EnumerationComplete && len(in.Results) <= recon.MaxResults,
+			ProbeComplete: in.ProbeComplete && len(in.ProbeResults) <= recon.MaxProbeLines, CaptureStatus: in.CaptureStatus})
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeJSONError(w, http.StatusNotFound, "No such recon job.")
@@ -432,7 +452,7 @@ func (s *server) apiReconFail(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "The body must be JSON with worker and error.")
 		return
 	}
-	err := s.Store.FailReconJob(r.Context(), id, strings.TrimSpace(in.Worker), strings.TrimSpace(in.Error))
+	err := s.Store.FailReconJob(r.Context(), id, strings.TrimSpace(in.Worker), strings.TrimSpace(in.Error), in.Attempt)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeJSONError(w, http.StatusNotFound, "No such recon job.")

@@ -413,6 +413,12 @@ func retryAt(now time.Time, attempt int, err error) time.Time {
 // gone out in all.
 func (n *Notifier) deliver(ctx context.Context, c store.NotifyChannel, kind string, events []Event, at time.Time, skip int,
 	base string, loc *time.Location) (int, error) {
+	rules := ParseRules(c.Rules)
+	safe := make([]Event, len(events))
+	for i, e := range events {
+		safe[i] = rules.SafeEvent(e)
+	}
+	events = safe
 	cfg := ParseConfig(c.Config)
 	if c.Kind == store.NotifyWebhook {
 		switch cfg.Provider {

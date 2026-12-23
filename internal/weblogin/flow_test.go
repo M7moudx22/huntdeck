@@ -178,7 +178,10 @@ func TestFlowStuck(t *testing.T) {
 	defer func() { _ = host.Close() }()
 	f := testFlow(srv, account)
 	f.Step = `document.getElementById('email') || document.querySelector('.err') ? 'email' : ''` // the refusal reads as the same page
-	f.Timeout, f.StepWait = 8*time.Second, 8*time.Second
+	// Inject the timeout only after the step is observed. A shared eight-second
+	// launch/login deadline can expire in Chrome startup under the race suite.
+	f.Timeout, f.StepWait = 30*time.Second, 8*time.Second
+	f.Pause = func(context.Context, time.Duration) error { return context.DeadlineExceeded }
 	err := f.Run(context.Background(), host, "stuck", nil)
 	if err == nil || !strings.Contains(err.Error(), "test: login: the page stayed at email") {
 		t.Errorf("err %v, want it stayed at email", err)
